@@ -168,6 +168,14 @@ func runMainServer() {
 		}
 	}
 
+	// a6api 上游管理：按规则自身的 next_run_at 定时 reconcile。
+	// 未配置 A6POOL_ENC_KEY 时调度器自行跳过。
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	defer schedCancel()
+	if app.A6PoolScheduler != nil {
+		app.A6PoolScheduler.Start(schedCtx)
+	}
+
 	// 启动服务器
 	go func() {
 		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

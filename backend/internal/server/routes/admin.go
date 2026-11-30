@@ -119,6 +119,9 @@ func RegisterAdminRoutes(
 
 		// 渠道监控
 		registerChannelMonitorRoutes(admin, h, settingService)
+
+		// 上游管理（a6api 智能入池）
+		registerA6PoolRoutes(admin, h)
 		registerChannelMonitorV2Routes(admin, h, settingService)
 
 		// 风控中心
@@ -796,6 +799,40 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		channels.POST("", h.Admin.Channel.Create)
 		channels.PUT("/:id", h.Admin.Channel.Update)
 		channels.DELETE("/:id", h.Admin.Channel.Delete)
+	}
+}
+
+// registerA6PoolRoutes 注册 a6api 上游管理路由。
+//
+// 模块与网关解耦：只管理 a6api 侧的路由池，不参与请求转发。
+func registerA6PoolRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	pool := h.Admin.A6Pool
+	if pool == nil {
+		return
+	}
+	g := admin.Group("/a6pool")
+	{
+		g.GET("/accounts", pool.ListAccounts)
+		g.POST("/accounts", pool.UpsertAccount)
+		g.POST("/accounts/:id/test", pool.TestAccount)
+
+		g.GET("/tokens", pool.ListTokens)
+		g.GET("/tokens/:id/pools", pool.TokenPools)
+
+		g.GET("/channels", pool.ListChannels)
+		g.GET("/pelican-latest", pool.PelicanLatest)
+
+		g.GET("/rules", pool.ListRules)
+		g.POST("/rules", pool.CreateRule)
+		g.POST("/rules/preview-draft", pool.PreviewDraft)
+		g.PUT("/rules/:id", pool.UpdateRule)
+		g.DELETE("/rules/:id", pool.DeleteRule)
+		g.POST("/rules/:id/preview", pool.PreviewRule)
+		g.POST("/rules/:id/run", pool.RunRule)
+		g.GET("/rules/:id/snapshots", pool.ListSnapshots)
+		g.POST("/rules/:id/rollback", pool.Rollback)
+
+		g.GET("/logs", pool.ListLogs)
 	}
 }
 

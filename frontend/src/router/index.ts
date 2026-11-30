@@ -549,6 +549,50 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream/tokens',
+    name: 'AdminUpstreamTokens',
+    component: () => import('@/views/admin/upstream/UpstreamTokensView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Tokens',
+      titleKey: 'nav.upstreamTokens'
+    }
+  },
+  {
+    path: '/admin/upstream/channels',
+    name: 'AdminUpstreamChannels',
+    component: () => import('@/views/admin/upstream/UpstreamChannelsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Channels',
+      titleKey: 'nav.upstreamChannels'
+    }
+  },
+  {
+    path: '/admin/upstream/rules',
+    name: 'AdminUpstreamRules',
+    component: () => import('@/views/admin/upstream/UpstreamRulesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Route Pool Rules',
+      titleKey: 'nav.upstreamRules'
+    }
+  },
+  {
+    path: '/admin/upstream/logs',
+    name: 'AdminUpstreamLogs',
+    component: () => import('@/views/admin/upstream/UpstreamLogsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Decision Logs',
+      titleKey: 'nav.upstreamLogs'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),
