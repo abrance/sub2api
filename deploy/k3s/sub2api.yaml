@@ -1,0 +1,192 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sub2api-config
+  namespace: sub2api
+data:
+  AUTO_SETUP: "true"
+  SERVER_HOST: "0.0.0.0"
+  SERVER_PORT: "8080"
+  SERVER_MODE: "release"
+  RUN_MODE: "standard"
+
+  # 管理端初始账号（仅首次启动创建）
+  ADMIN_EMAIL: "admin@local.test"
+
+  # PostgreSQL：复用宿主机上已有的实例（0.0.0.0:5432）
+  DATABASE_HOST: "10.193.0.2"
+  DATABASE_PORT: "5432"
+  DATABASE_USER: "crazy_legend"
+  DATABASE_DBNAME: "sub2api_k3s"
+  DATABASE_SSLMODE: "disable"
+  DATABASE_MAX_OPEN_CONNS: "20"
+  DATABASE_MAX_IDLE_CONNS: "10"
+
+  # Redis：集群内单独部署（宿主机那个只监听 127.0.0.1）
+  REDIS_HOST: "sub2api-redis"
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+  REDIS_ENABLE_TLS: "false"
+
+  # 上游管理模块
+  A6POOL_ENABLED: "true"
+
+  TZ: "Asia/Shanghai"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sub2api-data
+  namespace: sub2api
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sub2api-redis
+  namespace: sub2api
+  labels:
+    app: sub2api-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sub2api-redis
+  template:
+    metadata:
+      labels:
+        app: sub2api-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sub2api-redis
+  namespace: sub2api
+spec:
+  selector:
+    app: sub2api-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sub2api
+  namespace: sub2api
+  labels:
+    app: sub2api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sub2api
+  template:
+    metadata:
+      labels:
+        app: sub2api
+    spec:
+      initContainers:
+        # 冷启动时先等依赖就绪，避免 AUTO_SETUP 因 Redis/DB 未就绪而崩一次
+        - name: wait-postgres
+          image: postgres:16-alpine
+          command:
+            - sh
+            - -c
+            - until pg_isready -h "$DATABASE_HOST" -p "$DATABASE_PORT" -U "$DATABASE_USER"; do echo "waiting for postgres"; sleep 2; done
+          envFrom:
+            - configMapRef:
+                name: sub2api-config
+        - name: wait-redis
+          image: redis:7-alpine
+          command:
+            - sh
+            - -c
+            - until redis-cli -h sub2api-redis -p 6379 ping | grep -q PONG; do echo "waiting for redis"; sleep 2; done
+      containers:
+        - name: sub2api
+          image: ghcr.io/abrance/sub2api:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: sub2api-config
+            - secretRef:
+                name: sub2api-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: sub2api-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sub2api
+  namespace: sub2api
+spec:
+  type: NodePort
+  selector:
+    app: sub2api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080
