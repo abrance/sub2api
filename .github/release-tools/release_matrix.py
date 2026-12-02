@@ -63,7 +63,7 @@ def plan(args):
         else:
             version = tag.removeprefix('v')
         if not (tag.startswith('v') or tag.startswith('opt-v')) or not VERSION_RE.fullmatch(version):
-            raise ValueError('publishing requires a vX.Y.Z or opt-vX.Y.Z-N release tag')
+            raise ValueError('publishing requires a vX.Y.Z or opt-vX.Y.Z-N version tag')
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True).strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
