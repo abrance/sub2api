@@ -86,6 +86,12 @@
     用 `docker save \| gzip \| ssh cloud2 'sudo docker load'`，15 秒完成。
 17. **早发帧会让慢上游「更久才报错」**。连接保住了，客户端会陪网关跑完重试，
     iNai 那种上游从 ~78s 变成 3~4 分钟才收到 502。慢上游应配更短的上游超时或直接停调度。
+18. **cloud2 的 nginx 权威配置是 `sites-enabled/`，不是 `sites-available/`**（两份独立文件，不是软链）。
+    只改 available + reload，`nginx -t` 照样通过但改动不生效。核对永远用
+    `nginx -T | grep <你改的项>`。详见 runbook 附录 G。
+19. **origin 在 CDN 后面，`$remote_addr` 是 CDN 节点 IP**。`X-Forwarded-For` 末位才是真实客户端，
+    CDN 回源固定带 `X-Tencent-Ua: Qcloud`。源站公网 IP 可直连，所以不能无脑信任 XFF，
+    要「带 Qcloud 头才认 + 取最后一跳」。腾讯云 CDN 回源超时默认 TCP 5s / 首字节 10s。
 
 ## 复现用的基础命令
 

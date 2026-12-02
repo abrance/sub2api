@@ -327,3 +327,88 @@ apps/sub2api/app.conf      # 健康检查、必需密钥（SECRET_ENV / REQUIRED
 
 - `hosts.yaml` 的 `registries` 按主机白名单（default = `ghcr.chenby.cn ghcr.io docker.io`）
 - compose 是 `pull_policy: missing`，部署前先把镜像弄到 cloud2 上更稳
+
+---
+
+## 附录 G：nginx 站点配置（权威文件、真实客户端 IP）
+
+### G.1 权威文件是 sites-enabled，不是 sites-available
+
+cloud2 上：
+
+```
+/etc/nginx/sites-enabled/ai.xiaoyxq.top.conf      ← nginx 实际加载（普通文件，不是软链）
+/etc/nginx/sites-available/ai.xiaoyxq.top.conf    ← 另一份副本，改了不生效
+```
+
+**踩过的坑**：只改 `sites-available` 并 `nginx -s reload`，`nginx -t` 也会通过，但改动完全没生效。
+核对方式永远是看实际加载的配置，而不是看文件：
+
+```bash
+sudo nginx -T | grep -E 'proxy_buffering|X-Real-IP|<你改的项>'
+```
+
+改完记得把两份对齐（`cp sites-enabled/... sites-available/...`），否则下次谁改了 available
+还以为生效了。备份放 `/root/ai.xiaoyxq.top.conf.<用途>.bak`。
+
+> 这套站点大概率由 dockpanel 面板生成，面板保存可能覆盖手工改动，改完要在面板里确认。
+
+### G.2 真实客户端 IP：origin 在 CDN 后面
+
+事实（实测）：
+
+```
+$remote_addr          = 219.144.88.197      # 腾讯云 CDN 回源节点
+$http_x_forwarded_for = 14.154.36.164       # 真实客户端
+$http_x_tencent_ua    = Qcloud              # CDN 回源固定头
+```
+
+不开 real_ip 时，nginx 日志、sub2api 的 `usage_logs.ip_address` / `audit_logs.client_ip`
+记的全是 CDN 节点 IP，按 IP 的风控、审计、API Key IP 白名单全部失真。
+
+**不能直接用 `set_real_ip_from 0.0.0.0/0`**：源站公网 IP 可直连，客户端能自己塞 XFF 伪造。
+腾讯云 CDN 的回源 IP 段没有公开静态列表（控制台「服务查询 → 回源节点查询」可下载），
+所以采用「CDN 固定头 + 取 XFF 最后一跳」的方案，不依赖 CIDR 清单：
+
+```nginx
+# 只有带 X-Tencent-Ua: Qcloud 的请求（= 真的从 CDN 回源）才认 XFF，
+# 且取最后一个 hop（CDN 追加的那个），客户端自己塞的 XFF 影响不到结果。
+map "$http_x_tencent_ua|$http_x_forwarded_for" $real_client_ip {
+    "~*^Qcloud\|(?:.*,\s*)?(\d{1,3}(?:\.\d{1,3}){3})$"  $1;
+    default                                             $remote_addr;
+}
+
+location / {
+    proxy_set_header X-Real-IP       $real_client_ip;
+    proxy_set_header X-Forwarded-For $real_client_ip;   # 只传真实 IP，不把客户端自带链带下去
+}
+```
+
+配套：`access_log` 用自定义 `log_format` 追加 `real=$real_client_ip`。
+
+实测验证（两条都要对）：
+
+| 场景 | 期望 |
+|---|---|
+| 经 CDN | `remote=<CDN节点> real=<真实IP> ua=Qcloud` |
+| 直连源站 + 伪造 `X-Forwarded-For: 9.9.9.9` | `ua=-` → `real=$remote_addr`（伪造被忽略） |
+
+### G.3 腾讯云 CDN 的回源超时默认值（官方文档）
+
+- **回源 TCP 连接超时：5 秒**
+- **回源加载时间（等首字节）：10 秒**
+
+这就是 [pi 长回复 EOF RCA](./2026-12-01-pi-stream-unexpected-eof.md) §10 里那个「10.17s 被 reset」
+的来源。长流场景必须在 CDN 控制台把「回源超时时间」调大（我们调到 60s+）。
+
+### G.4 现在这套配置还缺什么（未做）
+
+| 项 | 说明 |
+|---|---|
+| 限流 | 没有 `limit_req_zone` / `limit_conn_zone`。开了 §G.2 之后可以按 `$real_client_ip` 加，否则限流会把所有用户当成同一个 CDN IP |
+| `client_max_body_size` | 当前 64m，官方基线建议 256m（长上下文/图片场景先统计 p99） |
+| 请求头缓冲 | `large_client_header_buffers` 默认 4×8k，建议显式 16k |
+| `proxy_read_timeout` | 当前 86400s，官方基线 1800s（SSE 有早发帧 + 网关 10s keepalive，不会被误杀） |
+| HTTP/2 | 未开 |
+| 上游 keepalive | `Connection: close`（无 Upgrade 时），每个请求新建到 8080 的 TCP |
+| 配置纳管 | nginx 配置不在 cops 仓库里，属于 GitOps 之外的漂移区 |
