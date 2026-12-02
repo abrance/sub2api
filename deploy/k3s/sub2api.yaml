@@ -28,6 +28,9 @@ data:
   REDIS_DB: "0"
   REDIS_ENABLE_TLS: "false"
 
+  # 流式早发帧：等上游响应头超过 N 秒时先写 SSE 头+注释帧，绕开 CDN 回源首字节超时(默认10s)
+  GATEWAY_STREAM_EARLY_PING_SECONDS: "3"
+
   # 上游管理模块
   A6POOL_ENABLED: "true"
 

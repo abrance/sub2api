@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
@@ -116,6 +117,64 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// doUpstreamWithEarlyPing 在等待上游响应头期间为 stream 请求提前写出 SSE 响应头 +
+// 一行 SSE 注释（": keepalive"），让链路上的 CDN/反向代理能看到字节流动。
+//
+// 背景：上游首 token 慢时，源站在 CDN 的「回源首字节超时」（腾讯云默认 10s）内一个字节都
+// 没写出，CDN 会直接 reset 连接，客户端看到的是裸 EOF 而不是 5xx。
+//
+// 阈值由 gateway.stream_early_ping_seconds 控制，0（默认）表示保持原行为、不提前写头。
+// 代价：一旦提前写了头，就不能再通过换账号改写 HTTP 状态码，失败会退化为流内 error 事件。
+func doUpstreamWithEarlyPing(cfg *config.Config, c *gin.Context, stream bool, accountID int64, do func() (*http.Response, error)) (*http.Response, error) {
+	if !stream || c == nil || cfg == nil || cfg.Gateway.StreamEarlyPingSeconds <= 0 {
+		return do()
+	}
+
+	type doResult struct {
+		resp *http.Response
+		err  error
+	}
+	ch := make(chan doResult, 1)
+	go func() {
+		resp, err := do()
+		ch <- doResult{resp: resp, err: err}
+	}()
+
+	delay := time.Duration(cfg.Gateway.StreamEarlyPingSeconds) * time.Second
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.resp, r.err
+	case <-timer.C:
+	}
+
+	// 关键：判断「有没有响应体字节」，而不是「有没有写过响应头」。
+	// 很多转发路径会在请求一开始就把 200 + text/event-stream 头写出去，但 body 要等上游首 token；
+	// CDN 判的是首字节（body），所以只要 body 还是空的就必须补一帧。
+	if c.Writer.Size() > 0 {
+		r := <-ch
+		return r.resp, r.err
+	}
+
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	if !c.Writer.Written() {
+		c.Writer.WriteHeader(http.StatusOK)
+	}
+	if _, err := io.WriteString(c.Writer, ": keepalive\n\n"); err != nil {
+		logger.LegacyPrintf("service.gateway", "[stream] early ping write failed (account=%d): %v", accountID, err)
+	} else {
+		c.Writer.Flush()
+		logger.LegacyPrintf("service.gateway", "[stream] early ping sent after %s while waiting for upstream headers (account=%d)", delay, accountID)
+	}
+
+	r := <-ch
+	return r.resp, r.err
 }
 
 // Forward 转发请求到Claude API
@@ -430,8 +489,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
 		lastWireBody = wireBody
 
-		// 发送请求
-		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+		// 发送请求。stream 请求在等上游响应头期间，若超过 stream_early_ping_seconds，
+		// 先给客户端写出 SSE 头 + 注释帧，避免 CDN/反向代理的「回源首字节超时」把连接切断。
+		resp, err = doUpstreamWithEarlyPing(s.cfg, c, reqStream, account.ID, func() (*http.Response, error) {
+			return s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+		})
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()

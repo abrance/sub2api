@@ -402,7 +402,11 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	// stream 请求在等上游响应头期间，若超过 stream_early_ping_seconds 先写出 SSE 头 + 注释帧，
+	// 避免 CDN/反向代理的「回源首字节超时」把连接切断（详见 doUpstreamWithEarlyPing）。
+	resp, err := doUpstreamWithEarlyPing(s.cfg, c, clientStream, account.ID, func() (*http.Response, error) {
+		return s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	})
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}

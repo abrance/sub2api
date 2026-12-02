@@ -133,6 +133,10 @@ deploy/docker-compose.override.yml
 .gocache/
 vite.config.js
 docs/*
+!docs/rca/
+!docs/rca/*.md
+!docs/rca/tools/
+!docs/rca/tools/*.py
 !docs/agent-resource-safety.md
 !docs/moego-json-batching.md
 !docs/admin-api-keys.md

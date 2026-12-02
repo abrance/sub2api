@@ -1,0 +1,103 @@
+# RCA 索引与通用排障方法
+
+`docs/rca/` 存放 `ai.xiaoyxq.top`（cloud2 上自建 sub2api）的真实故障复盘与排障经验。
+所有内容来自实机排查，不是框架文档。
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [cloud2-sub2api-runbook.md](./cloud2-sub2api-runbook.md) | 怎么感知 sub2api：管理 API / 数据库 / 容器日志 / 主动探针 / 告警；高频坑；清理渠道监控历史的 SQL |
+| [2026-11-30-chat-completions-502-429.md](./2026-11-30-chat-completions-502-429.md) | 17:00 后 502/429/503 三类报错，A6 工单材料，`upstream_request_id_header` 配置 |
+| [2026-12-01-ds-inai-upstream-502.md](./2026-12-01-ds-inai-upstream-502.md) | 账号 #7 iNai 持续 502，根因在上游；单账号分组的结构性风险；`499 + 0 字节` 判据 |
+| [2026-12-01-pi-stream-unexpected-eof.md](./2026-12-01-pi-stream-unexpected-eof.md) | pi 长回复中途 `unexpected EOF`，根因 nginx `proxy_buffering`；dev k3s + 慢速上游桩的验证方法 |
+
+工具：[`tools/slow_sse_stub.py`](./tools/slow_sse_stub.py) —— 可控慢速上游桩（先吐一个 chunk，静默 N 秒，再正常收尾或直接断连），用来复现流式截断类问题。
+
+## 通用排查流程
+
+按顺序走，每一层都能排除掉一批假设：
+
+1. **先分清「哪个健康」**：是网关本身、还是某个上游、还是某个分组。
+   - 本地 `/health` 通 = 进程活着，不代表上游活着。
+2. **看请求级事实，不看总量**：`usage_logs`（成功的、有计费的行）+ `ops_error_logs`（错误）。
+   - `ops_error_logs` 默认 `view=errors` 会**隐藏业务限流（如分组 RPM 429）**，排查一律加 `view=all`。
+3. **看容器日志拿错误正文**：状态码本身没有信息量，`upstream_error_message` / 上游 body 才有。
+4. **绕过网关直连上游复现**：拿账号自己的 key，最朴素的请求体直接打上游。
+   - 能复现 → 问题在上游，跟我们配置无关，别再翻我们的代码。
+   - 不能复现 → 问题在我们的请求构造 / 分组 / 限流，回来查。
+5. **做对照**：同模型、同时间、另一个上游账号跑同样的请求。
+   - 对照组全成功 → 定位锁定。
+6. **查分组账号数**：`groups` 里只有 1 个成员的组，任何账号抖动都是全组不可用（没有 failover）。
+7. **查失败的时间分布**：连发几批 + 等间隔采样，看是稳定失败还是抖动。
+   - 抖动 + 短暂全通，通常是上游把坏通道临时摘除又放回（sub2api `HandleUpstreamError` 行为）。
+8. **能复现就拿请求 ID**：`usage_logs.upstream_request_id`。拿不到就是 `extra.upstream_request_id_header`
+   没配或配错，见下面「高频坑」。
+
+## 高频坑
+
+1. **先确认流量到底经过哪几层**：`dig +short ai.xiaoyxq.top`。
+   它解析到 `*.cdn.dnsv1.com` / `*.sched.tdnsv8.com`，**经过腾讯云 CDN**，不是直连 cloud2。
+   响应头 `X-NWS-LOG-UUID` / `X-Cache-Lookup` 是 CDN 指纹。漏掉这一层会排错方向。
+2. **`ops_error_logs` 默认隐藏业务限流**。只看 `view=errors` 会漏掉分组 RPM 429，误判为「没有报错」。
+3. **`upstream_request_id_header` 不配 = 工单没法提**。不同上游头名不同：
+   - A6 `api.a6api.vip` → `X-Oneapi-Request-Id`（new-api）
+   - FAPI `api.f-api.site` → `x-request-id`
+   - iNai `api.inai.top` → `x-request-id`
+   - 探测方法：不带鉴权打 `/v1/models`，看响应头里有哪个。
+   - 走 `PUT /api/v1/admin/accounts/:id` 时必须 **`extra` 全量合并提交**，否则其它键会被清掉。
+3. **单账号分组 = 没有 failover**。`filterByMinPriority` 只在**组内**账号池里选，
+   组里一个账号时 502 直接给客户端。
+4. **`priority` 是「越小越优先」**，不是越大越优先。调度器先取最小优先级那一层，再按负载/随机挑。
+5. **界面没有「failover」开关**。等价配置 = 把多个账号勾进同一个分组 + 调 `优先级`。
+   分组里的 `组合路由（composite routes）` 的 priority 是**跨平台模型映射**，跟账号故障转移无关。
+6. **`response_header_timeout` 默认 600s**。上游 4~45s 才回错时，客户端早就断了，
+   日志里全是 499，看起来像「我们挂了」，其实是上游慢。给慢上游单独设小值能让 failover 更早发生。
+7. **CDN 回源首字节超时 ≈ 10 秒**。源站超过 10s 没写出响应头，CDN 直接 reset，
+   表现为 nginx 记 `499 0`、客户端拿裸 EOF、服务端 error log 干净。
+   实测：20s 延迟的上游，源站直连正常（20.16s 出首字节），经 CDN 在 **10.17s** 被 reset。
+   所以任何「等上游首 token」的 stream 接口，首 token >10s 就会被切。
+7. **上游错误文案能反推对方技术栈**。`Upstream access forbidden, please contact administrator` /
+   `Upstream service temporarily unavailable` / `{"error":{"message","type":"upstream_error"}}`
+   都是 **sub2api 自己的话**。看到它就说明对面也是一套 sub2api（二次分销），
+   502 是它自己的上游失败，不是它拒绝我们的 key（那会是 401）。
+8. **`channel_monitor_histories` 的 `degraded` 算成功**。清理旧错误记录时只删 `error`/`failed`，
+   删 `degraded` 反而降低成功率。详见 runbook 附录 A。
+9. **渠道监控探针打的是我们自己的域名**。探针历史里会出现 `https://ai.xiaoyxq.top/v1/chat/completions`
+   和 `connection reset by peer`，这是探针请求被自己的网关路由走了，不代表上游故障，别误判。
+10. **流式截断先分「有没有 error 帧」**。sub2api 在上游中途断开时会补
+    `event: error` + `{"code":"upstream_stream_read_error"}`；
+    如果客户端拿到的是**裸 EOF 而没有 error 帧**，断点在网关之外的代理层（nginx/CDN），别去翻上游。
+    详见 [pi 长回复 EOF RCA](./2026-12-01-pi-stream-unexpected-eof.md)。
+11. **nginx 必须对 SSE 关 buffering**。`proxy_buffering` 默认 `on`，会把长流攒批，
+    表现为「上游发完了、下游只收到几百字节就断」，客户端报 `unexpected EOF`。见 runbook 附录 C。
+12. **`499 0` 与 `200 + 几百字节` 是两种病**。前者是响应头都没发出、客户端先放弃（纯慢）；
+    后者是响应头已出、中途被切（代理层）。别混为一谈。
+13. **网关记的 `200` + 满额 token 不代表客户端拿到了**。客户端断开后网关会继续 drain 上游以便计费，
+    所以 `usage_logs` 有几千 output tokens 时，客户端可能只收到 2 个字符。
+
+## 复现用的基础命令
+
+```bash
+# 容器与状态
+ssh cloud2 'sudo -n docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}" | grep sub2api'
+
+# 请求级事实（数据库最准）
+ssh cloud2 "sudo -n docker exec -i sub2api-postgres psql -U sub2api -d sub2api" <<'SQL'
+select id, created_at, requested_model, upstream_model, inbound_endpoint,
+       upstream_endpoint, duration_ms, upstream_request_id
+from usage_logs where account_id = :acct order by created_at desc limit 20;
+SQL
+
+# 容器日志里的请求级错误
+ssh cloud2 "docker logs --since 2h sub2api 2>&1 | grep 'http request completed' | grep '\"account_id\": N'"
+
+# 直连上游复现（key 从库里取，不落盘、不打印）
+ssh cloud2 'K=$(sudo -n docker exec -i sub2api-postgres psql -U sub2api -d sub2api \
+  -tAc "select credentials->>'"'"'api_key'"'"' from accounts where id=N");
+curl -s -m 120 -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
+  -d "{\"model\":\"...\",\"stream\":true,\"max_tokens\":20,\"messages\":[{\"role\":\"user\",\"content\":\"say ok\"}]}" \
+  https://<upstream>/v1/chat/completions'
+```
+
+> 注意：搜索仓库/日志用 `rg` 且限定路径；不要对 `/`、`/opt`、`/home` 做无边界递归全文搜索（见全局约定）。
