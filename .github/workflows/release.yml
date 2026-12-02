@@ -3,7 +3,10 @@ name: Release
 on:
   push:
     tags:
+      # 上游原生 tag
       - 'v*'
+      # 本 fork 的优化版 tag：opt/v<上游版本>-<序号>，如 opt/v0.2.26-1
+      - 'opt/v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -322,7 +325,7 @@ jobs:
           fi
 
           TAG_NAME="$RELEASE_TAG"
-          VERSION=${TAG_NAME#v}
+          VERSION="${RELEASE_VERSION}"
           REPO="${{ github.repository }}"
           GHCR_IMAGE="ghcr.io/${REPO,,}"  # ${,,} converts to lowercase
 
@@ -377,7 +380,8 @@ jobs:
 
   sync-version-file:
     needs: [prepare, release]
-    if: ${{ needs.release.result == 'success' && needs.prepare.outputs.dry_run != 'true' }}
+    # opt/* 是本 fork 的优化版 tag，不能拿它去改 default branch 的 VERSION（main 需与上游同步）
+    if: ${{ needs.release.result == 'success' && needs.prepare.outputs.dry_run != 'true' && !startsWith(github.ref, 'refs/tags/opt/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

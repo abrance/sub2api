@@ -57,9 +57,13 @@ def plan(args):
         tag = 'v' + version
     else:
         tag = args.ref
-        version = tag.removeprefix('v')
-        if not tag.startswith('v') or not VERSION_RE.fullmatch(version):
-            raise ValueError('publishing requires a v-prefixed release version tag')
+        # 两种 tag：上游原生 vX.Y.Z；本 fork 的优化版 opt/vX.Y.Z-N
+        if tag.startswith('opt/v'):
+            version = tag.removeprefix('opt/v')
+        else:
+            version = tag.removeprefix('v')
+        if not (tag.startswith('v') or tag.startswith('opt/v')) or not VERSION_RE.fullmatch(version):
+            raise ValueError('publishing requires a vX.Y.Z or opt/vX.Y.Z-N release tag')
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True).strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
