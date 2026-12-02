@@ -253,12 +253,35 @@ python3 docs/rca/tools/slow_sse_stub.py &     # 监听 :18080
 | `200` + 几百字节 | 响应头已出、中途被切 → 代理层问题（缓冲/超时）。 |
 | `200` + 正常大字节 | 正常。 |
 
+### 排查案例：监控一直报 404 `model_not_found`
+
+DS-03（monitor 2）从 15:11 起每 5 分钟一条：
+
+```
+upstream HTTP 404: Model "deepseek-v4.1-flash-1017" is not supported by any configured account in this group
+```
+
+根因是**组内账号和监控模型脱节**：
+
+- 组 `DS-03` 唯一支持 `-1017` 的账号被设为 `schedulable=false`（15:07）
+- 剩下那个账号的上游（codekey）`/v1/models` 只有 `deepseek-v4-flash / deepseek-v4-pro / deepseek-v4.1-flash`
+- 监控 `primary_model` 仍是 `-1017` → 必然 404
+
+**监控没有误报，它准确反映了「这个组现在服务不了这个模型」。**
+
+修法：把监控的 `primary_model` 改成组里真实支持的模型（本次改成 `deepseek-v4.1-flash`），
+或把支持该模型的账号重新调度。
+
+**教训**：换账号 model_mapping、关账号调度之后，要顺手核对依赖该模型的监控探针模型，
+否则会长期假红（这次红了 9 小时、110 条记录）。
+
 ### 执行记录
 
 | 时间 | 截止点 | 删除 | 备份表 |
 |---|---|---|---|
 | 2026-12-01 19:3x | `< 12-01 00:00+08` | 697 行 | `channel_monitor_histories_errbak_20261201` |
 | 2026-12-01 22:2x | `< 12-01 21:57+08`（nginx buffering 修复时刻） | 154 行 | `channel_monitor_histories_errbak_20261201_2157` |
+| 2026-12-03 00:2x | monitor 2，`< 12-03 00:11+08`（监控改模型时刻） | 110 行 | `channel_monitor_histories_errbak_20261203_0011` |
 
 第二次只清到修复时刻为止，**保留修复后仍在报错的记录**（当时剩 2 条），
 否则会把仍存在问题的渠道刷成满血。
