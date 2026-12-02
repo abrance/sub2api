@@ -304,3 +304,26 @@ curl --resolve ai.xiaoyxq.top:443:124.223.48.195 -N \
 
 改 CDN 侧：腾讯云 CDN → 域名 → 回源配置 → 「回源超时时间」默认 10s，长流场景需调到 60s+；
 或把 `/v1/` 拆到不经 CDN 的子域名。
+
+---
+
+## 附录 F：部署走 cops GitOps，不要上机手搓
+
+cloud2 上 sub2api 的部署由 **cops** 仓库（`/opt/mystorage/github/cops`）管控：
+
+```
+apps/sub2api/.env          # SUB2API_IMAGE / SUB2API_IMAGE_TAG / 其他期望状态
+apps/sub2api/compose.yaml  # 容器定义与环境变量
+apps/sub2api/app.conf      # 健康检查、必需密钥（SECRET_ENV / REQUIRED_ENV）
+```
+
+上线 = 改 `.env` 里的 tag → push `main` → `Deploy` workflow 同步到 cloud2。
+**不要**在主机上 `docker compose up` 手改，下次部署或每天 03:17 UTC 全量纠偏会覆盖。
+
+完整步骤、版本 tag 约定、GHCR 拉不动的绕法见
+[2026-12-02 opt 发版与部署](./2026-12-02-opt-release-and-deploy.md)。
+
+关键前提：
+
+- `hosts.yaml` 的 `registries` 按主机白名单（default = `ghcr.chenby.cn ghcr.io docker.io`）
+- compose 是 `pull_policy: missing`，部署前先把镜像弄到 cloud2 上更稳

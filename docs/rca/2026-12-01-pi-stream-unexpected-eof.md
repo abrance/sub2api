@@ -306,3 +306,59 @@ STUB_DELAY=20 python3 docs/rca/tools/slow_sse_stub.py &
 kubectl -n sub2api set env deploy/sub2api GATEWAY_STREAM_EARLY_PING_SECONDS=3
 # 4) 原始 socket 测首字节（脚本见 §11.3 的一次性命令）
 ```
+
+---
+
+## 十二、上线验证（2026-12-02 14:06 部署 opt-v0.2.26-1）
+
+`GATEWAY_STREAM_EARLY_PING_SECONDS=3` 随 `ghcr.io/abrance/sub2api:0.2.26-1` 上线 cloud2。
+
+### 12.1 部署后 55 分钟实测
+
+| 指标 | 部署前（13:06–14:06） | 部署后（14:06–15:00） |
+|---|---|---|
+| nginx **499**（响应头未发出就被掐） | 0 | **0** |
+| nginx 200 | 225 | 352 |
+| nginx 502 | 12 | 25 |
+| magpie `unexpected EOF` | — | **0 次** |
+| 网关 `stream read error` / `upstream stream disconnected` | — | **0 次** |
+| `[stream] early ping sent` | — | **50 次** |
+
+- 裸 EOF 完全消失。magpie 的报错形态从 `Post "...": EOF` 变成
+  `{"message":"Upstream service temporarily unavailable","type":"upstream_error"}`，
+  说明客户端能撑到网关把真实错误吐出来，而不是半路被 CDN 掐断。
+- 早发帧 50 次触发，无一次引发协议错误（`: keepalive` 是 SSE 注释行，客户端必须忽略）。
+- failover 正常：group 9 出现 5 条 `Recovered upstream error 502`，换号后对外 200。
+
+**注意：499 其实在「CDN 回源超时调大」时就已经归零**（13:06–14:06 也是 0），
+早发帧是第二层保险，让源站不再依赖 CDN 配置。
+
+### 12.2 副作用：慢上游会「更久才报错」
+
+早发帧保住了连接，客户端不再在 ~78s 被掐断，而是陪网关把重试跑完：
+
+```
+502 after 3m18s / 3m53s / 4m00s    ← iNai（group 11 / 账号 #7）
+```
+
+错误信息更真实了（能看到上游原因），但等待从 ~78s 变成 3~4 分钟。
+对这类慢上游应二选一：
+
+- 关掉账号调度（`管理 → 账号 → #N → 调度`）；
+- 或加兜底账号 + 把 `gateway.openai_response_header_timeout` 设到 30s 左右，
+  让它 30s 就判死换号，而不是拖满重试预算。
+
+### 12.3 上线后怎么确认它在工作
+
+```bash
+ssh cloud2 "sudo docker logs --since 30m sub2api 2>&1 | grep -c 'early ping sent'"
+ssh cloud2 "sudo docker logs --since 30m sub2api 2>&1 | grep -icE 'unexpected EOF|stream read error'"
+# 期望：前者 > 0，后者 = 0
+```
+
+再配合 nginx 状态码分布确认 499 归零：
+
+```bash
+ssh cloud2 'sudo awk "\$4 ~ /02\/Dec\/2026:14:/ {print \$9}" \
+  /var/log/nginx/ai.xiaoyxq.top.access.log | sort | uniq -c | sort -rn'
+```

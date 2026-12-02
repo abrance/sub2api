@@ -10,7 +10,8 @@
 | [cloud2-sub2api-runbook.md](./cloud2-sub2api-runbook.md) | 怎么感知 sub2api：管理 API / 数据库 / 容器日志 / 主动探针 / 告警；高频坑；清理渠道监控历史的 SQL |
 | [2026-11-30-chat-completions-502-429.md](./2026-11-30-chat-completions-502-429.md) | 17:00 后 502/429/503 三类报错，A6 工单材料，`upstream_request_id_header` 配置 |
 | [2026-12-01-ds-inai-upstream-502.md](./2026-12-01-ds-inai-upstream-502.md) | 账号 #7 iNai 持续 502，根因在上游；单账号分组的结构性风险；`499 + 0 字节` 判据 |
-| [2026-12-01-pi-stream-unexpected-eof.md](./2026-12-01-pi-stream-unexpected-eof.md) | pi 长回复中途 `unexpected EOF`，根因 nginx `proxy_buffering`；dev k3s + 慢速上游桩的验证方法 |
+| [2026-12-01-pi-stream-unexpected-eof.md](./2026-12-01-pi-stream-unexpected-eof.md) | pi 长回复中途 `unexpected EOF`；根因 nginx `proxy_buffering` → 真因腾讯云 CDN 回源首字节超时 10s；早发帧修复与上线验证 |
+| [2026-12-02-opt-release-and-deploy.md](./2026-12-02-opt-release-and-deploy.md) | 本 fork 的 tag 约定 `opt-v<上游版本>-<序号>`；goreleaser 不接受 `/`；Release 污染 main 的 VERSION；cops GitOps 部署 sub2api；GHCR 拉不动的绕法 |
 
 工具：[`tools/slow_sse_stub.py`](./tools/slow_sse_stub.py) —— 可控慢速上游桩（先吐一个 chunk，静默 N 秒，再正常收尾或直接断连），用来复现流式截断类问题。
 
@@ -75,6 +76,16 @@
     后者是响应头已出、中途被切（代理层）。别混为一谈。
 13. **网关记的 `200` + 满额 token 不代表客户端拿到了**。客户端断开后网关会继续 drain 上游以便计费，
     所以 `usage_logs` 有几千 output tokens 时，客户端可能只收到 2 个字符。
+14. **本 fork 的 tag 必须用 `opt-v<上游版本>-<序号>`**（如 `opt-v0.2.26-1`），不能用 `v0.2.x`。
+    goreleaser 不接受 tag 里的 `/`（`opt/v...` 会在配置加载阶段就报错），
+    且 **git tag ≠ 镜像 tag**（镜像是 `0.2.26-1`）。详见 [发版与部署](./2026-12-02-opt-release-and-deploy.md)。
+15. **Release 会把 VERSION 提交到 default branch**。fork 的 main 需要与上游同步，
+    这条 step 必须对 `opt-v*` 跳过，否则 main 的 VERSION 被改成 fork 版本号，
+    下次同步上游就冲突。
+16. **cloud2 拉 GHCR 镜像极慢**（大文件卡住，`docker pull` 30min 超时，`curl` 却是通的）。
+    用 `docker save \| gzip \| ssh cloud2 'sudo docker load'`，15 秒完成。
+17. **早发帧会让慢上游「更久才报错」**。连接保住了，客户端会陪网关跑完重试，
+    iNai 那种上游从 ~78s 变成 3~4 分钟才收到 502。慢上游应配更短的上游超时或直接停调度。
 
 ## 复现用的基础命令
 
