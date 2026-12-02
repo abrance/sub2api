@@ -270,6 +270,14 @@ export default {
       "label": "Reset subscription quota",
       "category": "Subscriptions"
     },
+    "tickets_dread": {
+      "label": "Read all tickets and internal notes",
+      "category": "Content"
+    },
+    "tickets_dwrite": {
+      "label": "Reply to tickets, add internal notes, and change status",
+      "category": "Content"
+    },
     "announcements_dread": {
       "label": "Read all announcements and read receipts",
       "category": "Content"

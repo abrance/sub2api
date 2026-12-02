@@ -2591,3 +2591,62 @@ export type {
   PlatformQuotaWindow,
   PlatformQuotasResponse,
 } from '@/api/admin/users'
+
+// ==================== Support Tickets ====================
+
+export type TicketStatus = 'open' | 'processing' | 'resolved' | 'closed'
+export type TicketCategory = 'recharge' | 'quota' | 'api_key' | 'api_error' | 'other'
+export type TicketAuthorType = 'user' | 'admin'
+
+export interface TicketMessage {
+  id: number
+  author_type: TicketAuthorType
+  body: string
+  created_at: string
+}
+
+export interface Ticket {
+  id: number
+  subject: string
+  category: TicketCategory
+  status: TicketStatus
+  api_key_id?: number
+  user_unread_count: number
+  last_message_at: string
+  last_message_by: TicketAuthorType
+  resolved_at?: string
+  closed_at?: string
+  created_at: string
+}
+
+export interface TicketDetail {
+  ticket: Ticket
+  messages: TicketMessage[]
+}
+
+export interface AdminTicketMessage extends TicketMessage {
+  author_id: number
+  is_internal: boolean
+}
+
+export interface AdminTicket extends Ticket {
+  user_id: number
+  username: string
+  email: string
+  api_key_name?: string
+  admin_unread_count: number
+  resolved_by?: number
+}
+
+export interface AdminTicketDetail {
+  ticket: AdminTicket
+  messages: AdminTicketMessage[]
+}
+
+export interface AdminTicketStats {
+  open: number
+  processing: number
+  resolved: number
+  closed: number
+  total: number
+}

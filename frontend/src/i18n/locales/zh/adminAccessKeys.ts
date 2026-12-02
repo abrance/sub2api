@@ -270,6 +270,14 @@ export default {
       "label": "重置订阅额度",
       "category": "订阅"
     },
+    "tickets_dread": {
+      "label": "读取全站工单与内部备注",
+      "category": "内容"
+    },
+    "tickets_dwrite": {
+      "label": "回复工单、添加内部备注与流转状态",
+      "category": "内容"
+    },
     "announcements_dread": {
       "label": "读取所有公告与阅读记录",
       "category": "内容"

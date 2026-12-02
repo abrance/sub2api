@@ -126,6 +126,17 @@ func RegisterUserRoutes(
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
 		}
 
+		// 工单（用户端）
+		tickets := authenticated.Group("/tickets")
+		{
+			tickets.GET("", h.Ticket.List)
+			tickets.POST("", h.Ticket.Create)
+			tickets.GET("/unread-count", h.Ticket.UnreadCount)
+			tickets.GET("/:id", h.Ticket.GetByID)
+			tickets.POST("/:id/messages", h.Ticket.AppendMessage)
+			tickets.POST("/:id/close", h.Ticket.Close)
+		}
+
 		// 卡密兑换
 		redeem := authenticated.Group("/redeem")
 		{
