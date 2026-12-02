@@ -189,7 +189,7 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 		firstPass = append(firstPass, Evaluate(ch, rule.Spec, nil))
 	}
 	var concLookup ConcurrencyLookup
-	if r.opts.Concurrency && rule.Spec.MaxConcurrencyRatio > 0 {
+	if r.opts.Concurrency && rule.MaxConcurrencyRatio > 0 {
 		concLookup = r.buildConcurrencyLookup(ctx, firstPass)
 	}
 	ranked := make([]Candidate, 0, len(firstPass))

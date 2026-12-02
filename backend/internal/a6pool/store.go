@@ -233,11 +233,11 @@ func scanRule(sc interface {
 	}
 	if cacheBps.Valid {
 		v := int(cacheBps.Int64)
-		r.Spec.MinCacheHitRateBps = &v
+		r.MinCacheHitRateBps = &v
 	}
 	if maxCacheBps.Valid {
 		v := int(maxCacheBps.Int64)
-		r.Spec.MaxCacheHitRateBps = &v
+		r.MaxCacheHitRateBps = &v
 	}
 	r.MaxChangeRatio = maxChange.Float64
 	r.DailyChangeLimit = int(dailyLimit.Int64)

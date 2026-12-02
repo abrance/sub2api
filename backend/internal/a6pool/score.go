@@ -559,11 +559,8 @@ func BuildPlan(ruleID, tokenID int64, model string, poolID, version int64,
 
 	// 目标里新增 / 保留
 	var adds []Candidate
-	var keeps []Candidate
 	for _, c := range target {
-		if _, ok := memberByID[c.Channel.ChannelID]; ok {
-			keeps = append(keeps, c)
-		} else {
+		if _, ok := memberByID[c.Channel.ChannelID]; !ok {
 			adds = append(adds, c)
 		}
 	}
@@ -747,16 +744,6 @@ func changeLimit(n int, ratio float64, topN int) int {
 		limit = 1
 	}
 	return limit
-}
-
-func splitByLimit(add []Candidate, limit int) (kept, deferred []Candidate) {
-	if limit >= len(add) {
-		return add, nil
-	}
-	if limit < 0 {
-		limit = 0
-	}
-	return add[:limit], add[limit:]
 }
 
 func itoa(v int64) string {
