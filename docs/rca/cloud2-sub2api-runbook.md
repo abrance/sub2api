@@ -282,6 +282,7 @@ upstream HTTP 404: Model "deepseek-v4.1-flash-1017" is not supported by any conf
 | 2026-12-01 19:3x | `< 12-01 00:00+08` | 697 行 | `channel_monitor_histories_errbak_20261201` |
 | 2026-12-01 22:2x | `< 12-01 21:57+08`（nginx buffering 修复时刻） | 154 行 | `channel_monitor_histories_errbak_20261201_2157` |
 | 2026-12-03 00:2x | monitor 2，`< 12-03 00:11+08`（监控改模型时刻） | 110 行 | `channel_monitor_histories_errbak_20261203_0011` |
+| 2026-12-03 23:3x | monitor 3 (GPT-015) 全部 `error`（其中 57 条 `API_KEY_QUOTA_EXHAUSTED` 是我方额度用尽，56 条 timeout/502） | 113 行 | `channel_monitor_histories_errbak_20261203_gpt015` |
 
 第二次只清到修复时刻为止，**保留修复后仍在报错的记录**（当时剩 2 条），
 否则会把仍存在问题的渠道刷成满血。
