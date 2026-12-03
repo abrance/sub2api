@@ -48,18 +48,20 @@ type Result struct {
 	PoolSizeBefore int `json:"pool_size_before"`
 	PoolSizeAfter  int `json:"pool_size_after"`
 
-	Add        []PlanItem `json:"add"`
-	Remove     []PlanItem `json:"remove"`
-	Keep       []PlanItem `json:"keep"`
-	Skip       []PlanItem `json:"skip"`
-	Target     []PlanItem `json:"target"`   // 理想目标集合（不受单轮幅度限制）
-	Deferred   []PlanItem `json:"deferred"` // 因单轮幅度/空池保护被推迟的变更
-	Caps       Caps       `json:"caps"`
-	Warnings   []string   `json:"warnings"`
-	StartedAt  time.Time  `json:"started_at"`
-	DurationMS int        `json:"duration_ms"`
-	RequestID  string     `json:"request_id"`
-	SnapshotAt time.Time  `json:"snapshot_at"`
+	Add      []PlanItem `json:"add"`
+	Remove   []PlanItem `json:"remove"`
+	Keep     []PlanItem `json:"keep"`
+	Skip     []PlanItem `json:"skip"`
+	Target   []PlanItem `json:"target"`   // 理想目标集合（不受单轮幅度限制）
+	Deferred []PlanItem `json:"deferred"` // 因单轮幅度/空池保护被推迟的变更
+	Caps     Caps       `json:"caps"`
+	// Blacklisted 是本轮被人工黑名单剔除的候选数（账户+渠道+模型）。
+	Blacklisted int       `json:"blacklisted"`
+	Warnings    []string  `json:"warnings"`
+	StartedAt   time.Time `json:"started_at"`
+	DurationMS  int       `json:"duration_ms"`
+	RequestID   string    `json:"request_id"`
+	SnapshotAt  time.Time `json:"snapshot_at"`
 
 	runID string
 }
@@ -175,6 +177,21 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 	if len(channels) == 0 {
 		res.Status = "skipped"
 		res.Message = "no channels listed for this model"
+		return res, nil
+	}
+	blocked, err := r.store.EnabledBlacklistChannelIDs(ctx, rule.AccountID, rule.ModelName)
+	if err != nil {
+		res.Status = "error"
+		res.Message = "load blacklist: " + err.Error()
+		return res, err
+	}
+	channels, res.Blacklisted = filterBlacklisted(channels, blocked)
+	if res.Blacklisted > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("blacklisted:%d", res.Blacklisted))
+	}
+	if len(channels) == 0 {
+		res.Status = "skipped"
+		res.Message = "all candidates are blacklisted"
 		return res, nil
 	}
 	// 平台指标陈旧时不写（读了也没意义，等下一轮）
@@ -623,6 +640,22 @@ func (r *Runner) adoptRemoteMembers(ctx context.Context, ruleID, poolID int64, l
 		return local, errors.New("adopt members: " + err.Error())
 	}
 	return r.store.Members(ctx, ruleID)
+}
+
+// filterBlacklisted 剔除人工黑名单里的渠道（键：账户+渠道 ID+模型）。
+// 黑名单是人工长期维护的硬排除，比阈值评分优先。
+func filterBlacklisted(channels []Channel, blocked map[int64]struct{}) ([]Channel, int) {
+	if len(blocked) == 0 {
+		return channels, 0
+	}
+	out := make([]Channel, 0, len(channels))
+	for _, ch := range channels {
+		if _, ok := blocked[ch.ChannelID]; ok {
+			continue
+		}
+		out = append(out, ch)
+	}
+	return out, len(channels) - len(out)
 }
 
 // mergeMembers 用远端池的在用渠道作为成员基准，本地快照补充入池信息。

@@ -325,9 +325,18 @@ func (s *Service) PreviewDraft(ctx context.Context, req DraftRequest) (*DraftPre
 	if spec.TopN <= 0 {
 		spec.TopN = 3
 	}
+	// 人工黑名单与正式执行同口径：试算也要剔除，否则 UI 会显示「能入池」但实际不会。
+	blocked, err := s.store.EnabledBlacklistChannelIDs(ctx, req.AccountID, req.ModelName)
+	if err != nil {
+		return nil, err
+	}
 	cands := make([]Candidate, 0, len(channels))
 	for _, ch := range channels {
-		cands = append(cands, Evaluate(ch, spec, nil))
+		c := Evaluate(ch, spec, nil)
+		if _, ok := blocked[ch.ChannelID]; ok {
+			c.Rejected = "blacklisted"
+		}
+		cands = append(cands, c)
 	}
 
 	// 并发维度：和正式执行一样，对通过硬阈值的候选补一次并发数据后复评

@@ -396,6 +396,25 @@ func (st *Store) ListLogSyncStatuses(ctx context.Context) ([]UpstreamLogSyncStat
 	return out, rows.Err()
 }
 
+// EnabledBlacklistChannelIDs 返回该账户+模型下启用的人工黑名单渠道。
+// 入池时必须在评分前剔除，否则黑名单只是记录、不影响选路。
+func (st *Store) EnabledBlacklistChannelIDs(ctx context.Context, accountID int64, model string) (map[int64]struct{}, error) {
+	rows, err := st.db.QueryContext(ctx, `SELECT channel_id FROM a6_channel_model_blacklist WHERE account_id=$1 AND enabled AND model_name=$2`, accountID, model)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 func (st *Store) ListBlacklist(ctx context.Context, accountID int64, includeDisabled bool) ([]BlacklistRecord, error) {
 	rows, err := st.db.QueryContext(ctx, `SELECT id,account_id,channel_id,model_name,channel_name,reason,notes,enabled,created_by,created_at,updated_at FROM a6_channel_model_blacklist WHERE ($1=0 OR account_id=$1) AND ($2 OR enabled) ORDER BY updated_at DESC,id DESC`, accountID, includeDisabled)
 	if err != nil {
