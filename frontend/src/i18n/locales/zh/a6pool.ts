@@ -10,6 +10,7 @@ export default {
     blacklistHint: '仅维护记录，当前不影响自动入池规则。',
     requests: '上游请求数',
     qualityErrors: '质量错误',
+    streamAborts: '流中断',
     rate429: '429 数',
     qualityRate: '质量错误率',
     rateWith429: '含 429 错误率',

@@ -10,6 +10,7 @@ export default {
     blacklistHint: 'Records only; automatic pool rules are currently unaffected.',
     requests: 'Upstream requests',
     qualityErrors: 'Quality errors',
+    streamAborts: 'Stream aborts',
     rate429: '429 count',
     qualityRate: 'Quality error rate',
     rateWith429: 'Error rate with 429',

@@ -34,10 +34,10 @@ func TestChannelStatsPostgresDeduplication(t *testing.T) {
 	}
 	_, err = db.ExecContext(ctx, `CREATE TABLE accounts(id bigint PRIMARY KEY,credentials jsonb);
  CREATE TABLE usage_logs(account_id bigint,upstream_request_id text);
- CREATE TABLE ops_error_logs(created_at timestamptz,upstream_errors jsonb);
+ CREATE TABLE ops_error_logs(created_at timestamptz,upstream_error_message text,upstream_errors jsonb);
  INSERT INTO accounts VALUES(1,'{"base_url":"https://a6.test/"}'),(2,'{"base_url":"https://other.test"}');
  INSERT INTO usage_logs VALUES(1,'ok'),(2,'limited');
- INSERT INTO ops_error_logs VALUES(NOW(),'[{"account_id":1,"upstream_request_id":"bad"},{"account_id":1,"upstream_request_id":"bad"}]'),(NOW(),'null');`)
+ INSERT INTO ops_error_logs(created_at,upstream_errors) VALUES(NOW(),'[{"account_id":1,"upstream_request_id":"bad"},{"account_id":1,"upstream_request_id":"bad"}]'),(NOW(),'null');`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +56,14 @@ func TestChannelStatsPostgresDeduplication(t *testing.T) {
 	if _, err = store.UpsertUpstreamLogAttempts(ctx, rows); err != nil {
 		t.Fatal(err)
 	}
+	// A6 提交流之后商家断流：A6 侧记成功，只有 sub2api 自己的错误日志能看到。
+	if _, err = db.ExecContext(ctx, `INSERT INTO ops_error_logs(created_at,upstream_error_message,upstream_errors) VALUES
+		(NOW(),'Recovered upstream error 502: stream aborted. request_id: bad',
+		 '[{"kind":"http_error","code":"smart_route_stream_commit_failure"}]'),
+		(NOW(),'Recovered upstream error 502: stream aborted. request_id: unknown-req',
+		 '[{"kind":"http_error","code":"smart_route_stream_commit_failure"}]')`); err != nil {
+		t.Fatal(err)
+	}
 	stats, total, err := store.ChannelErrorStats(ctx, id, time.Hour, "model-x", 20, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +72,9 @@ func TestChannelStatsPostgresDeduplication(t *testing.T) {
 		t.Fatalf("total=%d rows=%d", total, len(stats))
 	}
 	got := stats[0]
+	if got.StreamAborts != 1 {
+		t.Fatalf("stream aborts = %d, want 1 (unknown request id must not be attributed)", got.StreamAborts)
+	}
 	if got.Requests != 3 || got.Successes != 1 || got.FailedRequests != 2 || got.FailedAttempts != 3 || got.QualityErrors != 1 || got.RateLimitErrors != 2 || got.LinkedRequests != 2 || got.ClientSuccesses != 1 || got.ClientFailures != 1 || got.QualityErrorRate != 33.33 || got.ErrorRateWith429 != 66.67 || got.ErrorConcentration != 100 {
 		t.Fatalf("incorrect aggregation: %+v", got)
 	}

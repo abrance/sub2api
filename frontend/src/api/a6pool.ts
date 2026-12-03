@@ -16,6 +16,8 @@ export interface A6ChannelErrorStat {
   failed_requests: number
   failed_attempts: number
   quality_errors: number
+  /** A6 提交流后商家断流（smart_route_stream_commit_failure），A6 侧记成功，只有 sub2api 能看到 */
+  stream_aborts?: number
   rate_limit_errors: number
   quality_error_rate: number
   error_rate_with_429: number

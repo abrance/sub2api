@@ -38,18 +38,21 @@ type BlacklistInput struct {
 }
 
 type ChannelErrorStat struct {
-	AccountID          int64   `json:"account_id"`
-	AccountName        string  `json:"account_name"`
-	ChannelID          int64   `json:"channel_id"`
-	ChannelName        string  `json:"channel_name"`
-	ModelName          string  `json:"model_name"`
-	Requests           int64   `json:"requests"`
-	Successes          int64   `json:"successes"`
-	FailedRequests     int64   `json:"failed_requests"`
-	FailedAttempts     int64   `json:"failed_attempts"`
-	QualityErrors      int64   `json:"quality_errors"`
-	RateLimitErrors    int64   `json:"rate_limit_errors"`
-	ServerErrors       int64   `json:"server_errors"`
+	AccountID       int64  `json:"account_id"`
+	AccountName     string `json:"account_name"`
+	ChannelID       int64  `json:"channel_id"`
+	ChannelName     string `json:"channel_name"`
+	ModelName       string `json:"model_name"`
+	Requests        int64  `json:"requests"`
+	Successes       int64  `json:"successes"`
+	FailedRequests  int64  `json:"failed_requests"`
+	FailedAttempts  int64  `json:"failed_attempts"`
+	QualityErrors   int64  `json:"quality_errors"`
+	RateLimitErrors int64  `json:"rate_limit_errors"`
+	ServerErrors    int64  `json:"server_errors"`
+	// StreamAborts 是 A6 提交流之后商家断流（smart_route_stream_commit_failure）的请求数。
+	// A6 把这类请求记成成功，只有 sub2api 自己的错误日志能看到，所以单独一列。
+	StreamAborts       int64   `json:"stream_aborts"`
 	QualityErrorRate   float64 `json:"quality_error_rate"`
 	ErrorRateWith429   float64 `json:"error_rate_with_429"`
 	ErrorConcentration float64 `json:"error_concentration"`
@@ -479,6 +482,16 @@ const channelErrorStatsSQL = `WITH attempts AS (
  MAX(created_at) FILTER(WHERE quality_error) last_error_at,
  (ARRAY_AGG(error_code ORDER BY created_at DESC) FILTER(WHERE quality_error))[1] last_error_code
  FROM attempts GROUP BY account_id,account_name,channel_id,model_name
+), stream_aborts AS (
+ SELECT e.account_id,e.channel_id,e.model_name,
+        substring(o.upstream_error_message from 'request_id: ([^ ]+)') rid
+ FROM ops_error_logs o
+ JOIN attempts e ON e.request_id = substring(o.upstream_error_message from 'request_id: ([^ ]+)')
+ WHERE o.created_at>=NOW()-make_interval(secs=>$1)-interval '1 hour'
+   AND o.upstream_errors::text LIKE '%smart_route_stream_commit_failure%'
+), aborted AS (
+ SELECT account_id,channel_id,model_name,COUNT(DISTINCT rid) stream_aborts
+ FROM stream_aborts WHERE COALESCE(rid,'')<>'' GROUP BY 1,2,3
 ), request_links AS (
  SELECT DISTINCT e.account_id,e.channel_id,e.model_name,e.request_id,true client_success FROM attempts e JOIN usage_logs u ON u.upstream_request_id=e.request_id
  JOIN accounts sa ON sa.id=u.account_id
@@ -511,9 +524,10 @@ SELECT g.account_id,g.account_name,g.channel_id,g.channel_name,g.model_name,g.re
  CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/g.requests,2) END,
  CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.errors_with_429/g.requests,2) END,
  CASE WHEN t.total_quality_errors=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/t.total_quality_errors,2) END,
- COALESCE(l.linked,0),COALESCE(l.client_successes,0),COALESCE(l.client_failures,0),COALESCE(g.last_error_code,''),COALESCE(g.last_error_at::text,''),
+ COALESCE(l.linked,0),COALESCE(l.client_successes,0),COALESCE(l.client_failures,0),COALESCE(g.last_error_code,''),COALESCE(g.last_error_at::text,''),COALESCE(ab.stream_aborts,0),
  EXISTS(SELECT 1 FROM a6_channel_model_blacklist b WHERE b.account_id=g.account_id AND b.channel_id=g.channel_id AND b.model_name=g.model_name AND b.enabled)
-FROM agg g JOIN totals t USING(account_id,model_name) LEFT JOIN linked l USING(account_id,channel_id,model_name)`
+FROM agg g JOIN totals t USING(account_id,model_name) LEFT JOIN linked l USING(account_id,channel_id,model_name)
+LEFT JOIN aborted ab USING(account_id,channel_id,model_name)`
 
 func (st *Store) ChannelErrorStats(ctx context.Context, accountID int64, window time.Duration, model string, limit, offset int) ([]ChannelErrorStat, int, error) {
 	if window <= 0 || window > 24*time.Hour {
@@ -538,7 +552,7 @@ func (st *Store) ChannelErrorStats(ctx context.Context, accountID int64, window 
 	out := make([]ChannelErrorStat, 0)
 	for rows.Next() {
 		var x ChannelErrorStat
-		if err := rows.Scan(&x.AccountID, &x.AccountName, &x.ChannelID, &x.ChannelName, &x.ModelName, &x.Requests, &x.Successes, &x.FailedRequests, &x.QualityErrors, &x.FailedAttempts, &x.RateLimitErrors, &x.ServerErrors, &x.QualityErrorRate, &x.ErrorRateWith429, &x.ErrorConcentration, &x.LinkedRequests, &x.ClientSuccesses, &x.ClientFailures, &x.LastError, &x.LastErrorAt, &x.Blacklisted); err != nil {
+		if err := rows.Scan(&x.AccountID, &x.AccountName, &x.ChannelID, &x.ChannelName, &x.ModelName, &x.Requests, &x.Successes, &x.FailedRequests, &x.QualityErrors, &x.FailedAttempts, &x.RateLimitErrors, &x.ServerErrors, &x.QualityErrorRate, &x.ErrorRateWith429, &x.ErrorConcentration, &x.LinkedRequests, &x.ClientSuccesses, &x.ClientFailures, &x.LastError, &x.LastErrorAt, &x.StreamAborts, &x.Blacklisted); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, x)

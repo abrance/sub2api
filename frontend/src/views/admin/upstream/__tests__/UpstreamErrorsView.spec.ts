@@ -10,7 +10,7 @@ vi.mock('@/api/a6pool', () => ({ getAccounts: vi.fn(), getChannelErrorStats: vi.
 beforeEach(() => {
  vi.resetAllMocks()
  vi.mocked(api.getAccounts).mockResolvedValue({ data: [{ ID: 1, Name: 'A6' }] } as any)
- vi.mocked(api.getChannelErrorStats).mockResolvedValue({ data: { items: [{ account_id: 1, channel_id: 22, channel_name: 'channel-22', model_name: 'model-x', requests: 10, quality_errors: 2, rate_limit_errors: 1, quality_error_rate: 20, error_rate_with_429: 30, client_successes: 7, client_failures: 1, linked_requests: 8 }], total: 1 } } as any)
+ vi.mocked(api.getChannelErrorStats).mockResolvedValue({ data: { items: [{ account_id: 1, channel_id: 22, channel_name: 'channel-22', model_name: 'model-x', requests: 10, quality_errors: 2, stream_aborts: 3, rate_limit_errors: 1, quality_error_rate: 20, error_rate_with_429: 30, client_successes: 7, client_failures: 1, linked_requests: 8 }], total: 1 } } as any)
  vi.mocked(api.getBlacklist).mockResolvedValue({ data: [] } as any)
  vi.mocked(api.getLogSyncStatus).mockResolvedValue({ data: [] } as any)
 })
@@ -19,6 +19,9 @@ it('renders channel attribution and submits the selected channel/model blacklist
  await flushPromises()
  expect(wrapper.text()).toContain('channel-22')
  expect(wrapper.text()).toContain('20%')
+ // A6 把提交流后断流记成成功，这里必须单独展示，否则用户看不到该拉黑哪个渠道
+ expect(wrapper.text()).toContain('a6pool.streamAborts')
+ expect(wrapper.text()).toContain('3')
  const add = wrapper.findAll('button').find(b => b.text() === 'a6pool.addBlacklist')!
  await add.trigger('click')
  await wrapper.find('form input').setValue('manual failure')
