@@ -78,6 +78,18 @@ export default {
   "fullAccessPhraseHint": "Type “{phrase}” to confirm:",
   "unknownPermission": "Unknown permission ({id})",
   "permissions": {
+    "a6pool_derrors_dread": {
+      "label": "Read upstream channel error statistics and sync status",
+      "category": "Monitoring"
+    },
+    "a6pool_derrors_dsync": {
+      "label": "Sync upstream channel logs",
+      "category": "Monitoring"
+    },
+    "a6pool_dblacklist_dwrite": {
+      "label": "Maintain upstream channel-model blacklist",
+      "category": "Monitoring"
+    },
     "accounts_didentity_dread": {
       "label": "Read account email, plan, and creation time (no tokens)",
       "category": "Accounts"

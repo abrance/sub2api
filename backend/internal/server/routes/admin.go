@@ -847,6 +847,12 @@ func registerA6PoolRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		g.POST("/rules/:id/rollback", pool.Rollback)
 
 		g.GET("/logs", pool.ListLogs)
+		g.GET("/channel-error-stats", pool.ChannelErrorStats)
+		g.POST("/log-sync", pool.SyncUpstreamLogs)
+		g.GET("/log-sync-status", pool.LogSyncStatus)
+		g.GET("/blacklist", pool.ListBlacklist)
+		g.POST("/blacklist", pool.AddBlacklist)
+		g.PUT("/blacklist/:id", pool.SetBlacklistEnabled)
 	}
 }
 

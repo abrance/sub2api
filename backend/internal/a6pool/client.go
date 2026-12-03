@@ -260,6 +260,139 @@ type envelope struct {
 	// 部分老接口失败时只有 success/message
 }
 
+// UpstreamLog is the minimal routing/error subset returned by GET /api/log/self.
+type UpstreamLog struct {
+	ID             int64           `json:"id"`
+	CreatedAt      int64           `json:"created_at"`
+	Type           int             `json:"type"`
+	RouteType      string          `json:"route_type"`
+	SubscriptionID int64           `json:"smart_route_subscription_id"`
+	ChannelID      int64           `json:"channel"`
+	ChannelName    string          `json:"channel_name"`
+	ModelName      string          `json:"model_name"`
+	TokenID        int64           `json:"token_id"`
+	RequestID      string          `json:"request_id"`
+	Other          json.RawMessage `json:"other"`
+}
+
+type upstreamLogOther struct {
+	ErrorCode       string `json:"error_code"`
+	ErrorType       string `json:"error_type"`
+	RequestStatus   string `json:"request_final_status"`
+	StatusCode      int    `json:"status_code"`
+	UpstreamStatus  int    `json:"upstream_status"`
+	FailureOwner    string `json:"failure_owner"`
+	FailureCategory string `json:"failure_category"`
+	FailureStage    string `json:"failure_stage"`
+	CancelOrigin    string `json:"cancel_origin"`
+	Attempts        []struct {
+		ChannelID   int64  `json:"channel_id"`
+		ChannelName string `json:"channel_name"`
+		StatusCode  int    `json:"status_code"`
+		ErrorCode   string `json:"error_code"`
+		Message     string `json:"message"`
+		Kind        string `json:"kind"`
+	} `json:"smart_route_attempts"`
+}
+
+// ListUpstreamLogs fetches one A6 user-log page. p is 1-based on this endpoint.
+func (c *Client) ListUpstreamLogs(ctx context.Context, page, pageSize int, sinceUnix int64) ([]UpstreamLog, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 100
+	}
+	q := url.Values{}
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
+	if sinceUnix > 0 {
+		q.Set("start_timestamp", strconv.FormatInt(sinceUnix, 10))
+	}
+	var out struct {
+		Page  int           `json:"page"`
+		Total int           `json:"total"`
+		Items []UpstreamLog `json:"items"`
+	}
+	_, err := c.do(ctx, kindRead, http.MethodGet, "/api/log/self", q, nil, &out)
+	return out.Items, out.Total, err
+}
+
+func (l UpstreamLog) errorFacts() upstreamLogOther {
+	var facts upstreamLogOther
+	if len(l.Other) == 0 {
+		return facts
+	}
+	var encoded string
+	if err := json.Unmarshal(l.Other, &encoded); err == nil {
+		_ = json.Unmarshal([]byte(encoded), &facts)
+		return facts
+	}
+	_ = json.Unmarshal(l.Other, &facts)
+	return facts
+}
+
+func (l UpstreamLog) requestFailed() bool {
+	facts := l.errorFacts()
+	switch strings.ToLower(strings.TrimSpace(facts.RequestStatus)) {
+	case "failed", "error":
+		return true
+	case "success", "succeeded", "ok":
+		return false
+	}
+	return facts.StatusCode >= http.StatusBadRequest || facts.UpstreamStatus >= http.StatusBadRequest || facts.ErrorCode != ""
+}
+
+func (l UpstreamLog) attemptRows() []UpstreamLogAttempt {
+	facts := l.errorFacts()
+	if len(facts.Attempts) == 0 {
+		status := firstPositive(facts.UpstreamStatus, facts.StatusCode)
+		failed := l.requestFailed()
+		return []UpstreamLogAttempt{{
+			Index: 0, ChannelID: l.ChannelID, ChannelName: l.ChannelName,
+			StatusCode: status,
+			ErrorCode:  facts.ErrorCode, ErrorType: facts.ErrorType,
+			FailureOwner: facts.FailureOwner, FailureCategory: facts.FailureCategory,
+			FailureStage: facts.FailureStage, Success: !failed,
+			ClientCancelled: facts.CancelOrigin == "client" || facts.FailureOwner == "client" || facts.FailureCategory == "client_canceled",
+		}}
+	}
+	rows := make([]UpstreamLogAttempt, 0, len(facts.Attempts))
+	for i, attempt := range facts.Attempts {
+		rows = append(rows, UpstreamLogAttempt{
+			Index: i, ChannelID: attempt.ChannelID, ChannelName: attempt.ChannelName,
+			StatusCode: attempt.StatusCode, ErrorCode: attempt.ErrorCode,
+			ErrorType: attempt.Kind, Success: attempt.StatusCode > 0 && attempt.StatusCode < http.StatusBadRequest && attempt.ErrorCode == "",
+			ClientCancelled: facts.CancelOrigin == "client" || facts.FailureOwner == "client" || facts.FailureCategory == "client_canceled",
+		})
+	}
+	return rows
+}
+
+type UpstreamLogAttempt struct {
+	Index           int
+	ChannelID       int64
+	ChannelName     string
+	StatusCode      int
+	ErrorCode       string
+	ErrorMessage    string
+	ErrorType       string
+	FailureOwner    string
+	FailureCategory string
+	FailureStage    string
+	ClientCancelled bool
+	Success         bool
+}
+
+func firstPositive(values ...int) int {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
 // do 执行一次带鉴权、限流、重试的请求，并把 data 解到 out。
 func (c *Client) do(ctx context.Context, kind reqKind, method, path string, query url.Values, body any, out any) (requestID string, err error) {
 	if c.cred.BaseURL == "" {

@@ -20,6 +20,9 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"a6pool.errors.read", "读取上游渠道错误统计与同步状态", "监控", "global"}, []string{"GET /a6pool/channel-error-stats", "GET /a6pool/log-sync-status", "GET /a6pool/blacklist"}},
+	{Permission{"a6pool.errors.sync", "同步上游渠道日志", "监控", "global"}, []string{"POST /a6pool/log-sync"}},
+	{Permission{"a6pool.blacklist.write", "维护上游渠道模型黑名单", "监控", "global"}, []string{"POST /a6pool/blacklist", "PUT /a6pool/blacklist/:id"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
 	{Permission{"accounts.stats.read", "读取账户用量与费用统计", "账户", "account"}, []string{"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"}},

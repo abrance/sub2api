@@ -78,6 +78,18 @@ export default {
   "fullAccessPhraseHint": "请输入“{phrase}”以确认：",
   "unknownPermission": "未知权限（{id}）",
   "permissions": {
+    "a6pool_derrors_dread": {
+      "label": "读取上游渠道错误统计与同步状态",
+      "category": "监控"
+    },
+    "a6pool_derrors_dsync": {
+      "label": "同步上游渠道日志",
+      "category": "监控"
+    },
+    "a6pool_dblacklist_dwrite": {
+      "label": "维护上游渠道模型黑名单",
+      "category": "监控"
+    },
     "accounts_didentity_dread": {
       "label": "读取账户邮箱、套餐及创建时间（不含令牌）",
       "category": "账户"

@@ -84,11 +84,22 @@ func (s *Scheduler) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				ctx2, cancel := context.WithTimeout(context.Background(), time.Minute)
+				ctx2, cancel := context.WithTimeout(ctx, time.Minute)
+				if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvEnabled)), "false") {
+					cancel()
+					continue
+				}
 				if n, err := s.service.RunDueRules(ctx2, 20); err != nil {
 					log.Printf("[a6pool] run due rules: %v", err)
 				} else if n > 0 {
 					log.Printf("[a6pool] executed %d rule(s)", n)
+				}
+				cancel()
+				ctx2, cancel = context.WithTimeout(ctx, time.Minute)
+				if n, err := s.service.SyncDueUpstreamLogs(ctx2, 20); err != nil {
+					log.Printf("[a6pool] sync upstream logs: %v", err)
+				} else if n > 0 {
+					log.Printf("[a6pool] synced upstream logs for %d account(s)", n)
 				}
 				cancel()
 			}

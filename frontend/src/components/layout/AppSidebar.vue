@@ -809,6 +809,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/upstream/tokens', label: t('nav.upstreamTokens'), icon: GlobeIcon },
         { path: '/admin/upstream/channels', label: t('nav.upstreamChannels'), icon: GlobeIcon },
         { path: '/admin/upstream/rules', label: t('nav.upstreamRules'), icon: GlobeIcon },
+        { path: '/admin/upstream/errors', label: t('a6pool.errorsTitle'), icon: ChartIcon },
         { path: '/admin/upstream/logs', label: t('nav.upstreamLogs'), icon: GlobeIcon }
       ]
     },

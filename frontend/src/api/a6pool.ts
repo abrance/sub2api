@@ -6,6 +6,51 @@
 
 import { apiClient } from './client'
 
+export interface A6ChannelErrorStat {
+  account_id: number
+  channel_id: number
+  channel_name: string
+  model_name: string
+  requests: number
+  successes: number
+  failed_requests: number
+  failed_attempts: number
+  quality_errors: number
+  rate_limit_errors: number
+  quality_error_rate: number
+  error_rate_with_429: number
+  linked_requests: number
+  client_successes: number
+  client_failures: number
+  blacklisted: boolean
+}
+
+export interface A6BlacklistRecord {
+  id: number
+  account_id: number
+  channel_id: number
+  channel_name: string
+  model_name: string
+  reason: string
+  notes: string
+  enabled: boolean
+}
+
+export interface A6LogSyncStatus {
+  account_id: number
+  last_sync_at: string | null
+  last_sync_status: string
+  last_sync_message: string
+}
+
+export const getChannelErrorStats = (params: { account_id: number; window_hours: number; model?: string; page: number; page_size: number }) =>
+  apiClient.get('/admin/a6pool/channel-error-stats', { params })
+export const getLogSyncStatus = () => apiClient.get('/admin/a6pool/log-sync-status')
+export const syncUpstreamLogs = (accountId: number) => apiClient.post('/admin/a6pool/log-sync', null, { params: { account_id: accountId } })
+export const getBlacklist = (accountId: number) => apiClient.get('/admin/a6pool/blacklist', { params: { account_id: accountId, include_disabled: 1 } })
+export const addBlacklist = (payload: Omit<A6BlacklistRecord, 'id' | 'enabled'>) => apiClient.post('/admin/a6pool/blacklist', payload)
+export const updateBlacklist = (id: number, payload: { enabled?: boolean; reason?: string; notes?: string }) => apiClient.put(`/admin/a6pool/blacklist/${id}`, payload)
+
 export interface A6Account {
   ID: number
   Name: string

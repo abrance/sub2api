@@ -617,6 +617,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream/errors',
+    name: 'AdminUpstreamErrors',
+    component: () => import('@/views/admin/upstream/UpstreamErrorsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Upstream Errors', titleKey: 'a6pool.errorsTitle' }
+  },
+  {
     path: '/admin/upstream/logs',
     name: 'AdminUpstreamLogs',
     component: () => import('@/views/admin/upstream/UpstreamLogsView.vue'),
