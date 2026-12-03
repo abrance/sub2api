@@ -9,7 +9,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -20,15 +19,20 @@ const (
 	ticketCreateKeyPrefix = "ticket:create:"
 )
 
-// TicketService 是工单用例入口。所有状态流转都经过 domain.CanTransition。
-type TicketService struct {
-	repo        TicketRepository
-	apiKeyRepo  APIKeyRepository
-	redisClient *redis.Client
+// TicketCreateLimiter 限制单用户创建工单的最小间隔，由 repository 实现。
+type TicketCreateLimiter interface {
+	AcquireTicketCreate(ctx context.Context, key string, ttl time.Duration) (bool, error)
 }
 
-func NewTicketService(repo TicketRepository, apiKeyRepo APIKeyRepository, redisClient *redis.Client) *TicketService {
-	return &TicketService{repo: repo, apiKeyRepo: apiKeyRepo, redisClient: redisClient}
+// TicketService 是工单用例入口。所有状态流转都经过 domain.CanTransition。
+type TicketService struct {
+	repo       TicketRepository
+	apiKeyRepo APIKeyRepository
+	limiter    TicketCreateLimiter
+}
+
+func NewTicketService(repo TicketRepository, apiKeyRepo APIKeyRepository, limiter TicketCreateLimiter) *TicketService {
+	return &TicketService{repo: repo, apiKeyRepo: apiKeyRepo, limiter: limiter}
 }
 
 // Create 创建工单：先限流（在事务外），再校验入参，最后写工单与首条消息。
@@ -91,10 +95,10 @@ func (s *TicketService) checkCreateLimits(ctx context.Context, userID int64) err
 		return ErrTicketQuotaExceeded
 	}
 
-	if s.redisClient == nil {
+	if s.limiter == nil {
 		return nil
 	}
-	ok, err := s.redisClient.SetNX(ctx, ticketCreateKey(userID), 1, ticketCreateInterval).Result()
+	ok, err := s.limiter.AcquireTicketCreate(ctx, ticketCreateKey(userID), ticketCreateInterval)
 	if err != nil {
 		// 缓存不可用时降级放行：限流是防滥用，不应阻塞正常提交。
 		return nil

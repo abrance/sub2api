@@ -15,7 +15,7 @@ func TestLogSyncCursorPreservesMaximumTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	store := NewStore(db)
 	checkpoint := time.Unix(1796256000, 0).UTC()
 	mock.ExpectExec("INSERT INTO a6_upstream_log_sync").WithArgs(int64(1), int64(1796200000), 3, checkpoint).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -42,7 +42,7 @@ func TestLogAttemptBatchRollbackAndDeduplication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			row := upstreamAttemptRow{accountID: 1, logID: 2, createdAt: time.Now()}
 			mock.ExpectBegin()
 			mock.ExpectExec("INSERT INTO a6_upstream_log_attempt").WillReturnResult(sqlmock.NewResult(0, 1))

@@ -22,7 +22,7 @@ func TestA6ReadAPIResponses(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer db.Close()
+				defer func() { _ = db.Close() }()
 				h := NewA6PoolHandler(a6pool.NewService(a6pool.NewStore(db), nil, a6pool.ClientOptions{}))
 				var handler gin.HandlerFunc
 				var query *sqlmock.ExpectedQuery
@@ -111,7 +111,7 @@ func TestA6BlacklistCreateResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			q := mock.ExpectQuery("INSERT INTO a6_channel_model_blacklist").WithArgs(int64(1), int64(22), "model-x", "channel", "manual", "note", int64(0))
 			if fail {
 				q.WillReturnError(errors.New("database unavailable"))
@@ -147,7 +147,7 @@ func TestA6SyncAPISkipsConcurrentSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(int64(1)).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
 	h := NewA6PoolHandler(a6pool.NewService(a6pool.NewStore(db), nil, a6pool.ClientOptions{}))
 	r := gin.New()
@@ -167,7 +167,7 @@ func TestA6SyncAPIHandlesDatabaseFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("SELECT pg_try_advisory_lock").WithArgs(int64(1)).WillReturnError(errors.New("database unavailable"))
 	h := NewA6PoolHandler(a6pool.NewService(a6pool.NewStore(db), nil, a6pool.ClientOptions{}))
 	r := gin.New()
@@ -197,7 +197,7 @@ func TestA6BlacklistUpdateResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
+			defer func() { _ = db.Close() }()
 			expect := mock.ExpectExec("UPDATE a6_channel_model_blacklist").WithArgs(int64(7), nil, "", "investigated")
 			if tc.dbError != nil {
 				expect.WillReturnError(tc.dbError)

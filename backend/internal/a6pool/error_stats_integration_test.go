@@ -16,13 +16,13 @@ func TestChannelStatsPostgresDeduplication(t *testing.T) {
 	ctx := context.Background()
 	dsn := os.Getenv("A6_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Fatal("A6_TEST_DATABASE_URL must point to disposable database")
+		t.Skip("A6_TEST_DATABASE_URL is not set")
 	}
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	for _, name := range []string{"253_a6pool.sql", "259_a6_channel_error_stats.sql"} {
 		data, err := migrations.FS.ReadFile(name)
 		if err != nil {

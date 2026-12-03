@@ -157,12 +157,21 @@ func (f *fakeAPIKeyRepo) VerifyOwnership(_ context.Context, _ int64, ids []int64
 	return out, nil
 }
 
+// fakeTicketLimiter 用 miniredis 模拟 Redis SetNX，避免 service 直接依赖 redis 客户端。
+type fakeTicketLimiter struct {
+	rdb *redis.Client
+}
+
+func (l *fakeTicketLimiter) AcquireTicketCreate(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	return l.rdb.SetNX(ctx, key, 1, ttl).Result()
+}
+
 func newTicketServiceForTest(t *testing.T) (*TicketService, *fakeTicketRepo, *miniredis.Miniredis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	repo := newFakeTicketRepo()
-	return NewTicketService(repo, &fakeAPIKeyRepo{owned: map[int64]bool{}}, rdb), repo, mr
+	return NewTicketService(repo, &fakeAPIKeyRepo{owned: map[int64]bool{}}, &fakeTicketLimiter{rdb: rdb}), repo, mr
 }
 
 func seedTicket(repo *fakeTicketRepo, status string) *Ticket {
