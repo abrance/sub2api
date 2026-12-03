@@ -20,6 +20,8 @@ export interface A6ChannelErrorStat {
   stream_aborts?: number
   rate_limit_errors: number
   quality_error_rate: number
+  error_concentration?: number
+  stream_abort_rate?: number
   error_rate_with_429: number
   linked_requests: number
   client_successes: number
@@ -45,7 +47,7 @@ export interface A6LogSyncStatus {
   last_sync_message: string
 }
 
-export const getChannelErrorStats = (params: { account_id: number; window_hours: number; model?: string; page: number; page_size: number }) =>
+export const getChannelErrorStats = (params: { account_id: number; window_hours: number; model?: string; min_requests?: number; blacklist?: 'all' | 'only' | 'exclude'; sort?: string; order?: 'asc' | 'desc'; page: number; page_size: number }) =>
   apiClient.get('/admin/a6pool/channel-error-stats', { params })
 export const getLogSyncStatus = () => apiClient.get('/admin/a6pool/log-sync-status')
 export const syncUpstreamLogs = (accountId: number) => apiClient.post('/admin/a6pool/log-sync', null, { params: { account_id: accountId } })

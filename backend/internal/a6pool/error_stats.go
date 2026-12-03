@@ -53,6 +53,7 @@ type ChannelErrorStat struct {
 	// StreamAborts 是 A6 提交流之后商家断流（smart_route_stream_commit_failure）的请求数。
 	// A6 把这类请求记成成功，只有 sub2api 自己的错误日志能看到，所以单独一列。
 	StreamAborts       int64   `json:"stream_aborts"`
+	StreamAbortRate    float64 `json:"stream_abort_rate"`
 	QualityErrorRate   float64 `json:"quality_error_rate"`
 	ErrorRateWith429   float64 `json:"error_rate_with_429"`
 	ErrorConcentration float64 `json:"error_concentration"`
@@ -521,15 +522,46 @@ const channelErrorStatsSQL = `WITH attempts AS (
  SELECT account_id,model_name,SUM(quality_errors) total_quality_errors FROM agg GROUP BY 1,2
 )
 SELECT g.account_id,g.account_name,g.channel_id,g.channel_name,g.model_name,g.requests,g.successes,g.failed_requests,g.quality_errors,g.failed_attempts,g.rate_limit_errors,g.server_errors,
- CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/g.requests,2) END,
- CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.errors_with_429/g.requests,2) END,
- CASE WHEN t.total_quality_errors=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/t.total_quality_errors,2) END,
- COALESCE(l.linked,0),COALESCE(l.client_successes,0),COALESCE(l.client_failures,0),COALESCE(g.last_error_code,''),COALESCE(g.last_error_at::text,''),COALESCE(ab.stream_aborts,0),
- EXISTS(SELECT 1 FROM a6_channel_model_blacklist b WHERE b.account_id=g.account_id AND b.channel_id=g.channel_id AND b.model_name=g.model_name AND b.enabled)
+ CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/g.requests,2) END AS quality_error_rate,
+ CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*g.errors_with_429/g.requests,2) END AS error_rate_with_429,
+ CASE WHEN t.total_quality_errors=0 THEN 0 ELSE ROUND(100.0*g.quality_errors/t.total_quality_errors,2) END AS error_concentration,
+ COALESCE(l.linked,0) AS linked_requests,COALESCE(l.client_successes,0) AS client_successes,COALESCE(l.client_failures,0) AS client_failures,
+ COALESCE(g.last_error_code,'') AS last_error,COALESCE(g.last_error_at::text,'') AS last_error_at,
+ COALESCE(ab.stream_aborts,0) AS stream_aborts,
+ CASE WHEN g.requests=0 THEN 0 ELSE ROUND(100.0*COALESCE(ab.stream_aborts,0)/g.requests,2) END AS stream_abort_rate,
+ EXISTS(SELECT 1 FROM a6_channel_model_blacklist b WHERE b.account_id=g.account_id AND b.channel_id=g.channel_id AND b.model_name=g.model_name AND b.enabled) AS blacklisted
 FROM agg g JOIN totals t USING(account_id,model_name) LEFT JOIN linked l USING(account_id,channel_id,model_name)
 LEFT JOIN aborted ab USING(account_id,channel_id,model_name)`
 
-func (st *Store) ChannelErrorStats(ctx context.Context, accountID int64, window time.Duration, model string, limit, offset int) ([]ChannelErrorStat, int, error) {
+// ChannelStatsFilter 是「上游错误统计」的筛选/排序条件。
+type ChannelStatsFilter struct {
+	AccountID   int64
+	Window      time.Duration
+	Model       string
+	MinRequests int    // 过滤请求数过少的行（噪声）
+	Blacklist   string // all / only / exclude
+	Sort        string // 见 channelStatsSortColumns，空=quality_errors
+	Desc        bool
+}
+
+// channelStatsSortColumns 是排序白名单：列名由前端传入，必须映射到固定列，不能拼 SQL。
+var channelStatsSortColumns = map[string]string{
+	"requests":            "requests",
+	"quality_errors":      "quality_errors",
+	"quality_error_rate":  "quality_error_rate",
+	"error_rate_with_429": "error_rate_with_429",
+	"stream_aborts":       "stream_aborts",
+	"stream_abort_rate":   "stream_abort_rate",
+}
+
+// IsValidChannelStatsSort 校验排序字段是否在白名单内。
+func IsValidChannelStatsSort(sort string) bool {
+	_, ok := channelStatsSortColumns[sort]
+	return ok
+}
+
+func (st *Store) ChannelErrorStats(ctx context.Context, f ChannelStatsFilter, limit, offset int) ([]ChannelErrorStat, int, error) {
+	window := f.Window
 	if window <= 0 || window > 24*time.Hour {
 		window = 24 * time.Hour
 	}
@@ -539,12 +571,39 @@ func (st *Store) ChannelErrorStats(ctx context.Context, accountID int64, window 
 	if offset < 0 {
 		offset = 0
 	}
-	args := []any{window.Seconds(), accountID, strings.TrimSpace(model)}
+	args := []any{window.Seconds(), f.AccountID, strings.TrimSpace(f.Model)}
+	where := make([]string, 0, 3)
+	if f.MinRequests > 0 {
+		args = append(args, f.MinRequests)
+		where = append(where, fmt.Sprintf("q.requests >= $%d", len(args)))
+	}
+	switch f.Blacklist {
+	case "only":
+		where = append(where, "q.blacklisted")
+	case "exclude":
+		where = append(where, "NOT q.blacklisted")
+	}
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
 	var total int
-	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT account_id,channel_id,model_name FROM a6_upstream_log_attempt WHERE created_at>=NOW()-make_interval(secs=>$1) AND ($2=0 OR account_id=$2) AND ($3='' OR model_name=$3) GROUP BY 1,2,3) q`, args...).Scan(&total); err != nil {
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+channelErrorStatsSQL+`) q`+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := st.db.QueryContext(ctx, channelErrorStatsSQL+` ORDER BY g.quality_errors DESC,g.requests DESC,g.model_name,g.channel_id,g.account_id LIMIT $4 OFFSET $5`, append(args, limit, offset)...)
+
+	sortCol := channelStatsSortColumns[f.Sort]
+	if sortCol == "" {
+		sortCol = "quality_errors"
+	}
+	dir := "DESC"
+	if !f.Desc {
+		dir = "ASC"
+	}
+	query := `SELECT * FROM (` + channelErrorStatsSQL + `) q` + whereSQL +
+		` ORDER BY q.` + sortCol + ` ` + dir + `, q.requests DESC, q.model_name, q.channel_id, q.account_id` +
+		fmt.Sprintf(` LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
+	rows, err := st.db.QueryContext(ctx, query, append(append([]any{}, args...), limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -552,7 +611,7 @@ func (st *Store) ChannelErrorStats(ctx context.Context, accountID int64, window 
 	out := make([]ChannelErrorStat, 0)
 	for rows.Next() {
 		var x ChannelErrorStat
-		if err := rows.Scan(&x.AccountID, &x.AccountName, &x.ChannelID, &x.ChannelName, &x.ModelName, &x.Requests, &x.Successes, &x.FailedRequests, &x.QualityErrors, &x.FailedAttempts, &x.RateLimitErrors, &x.ServerErrors, &x.QualityErrorRate, &x.ErrorRateWith429, &x.ErrorConcentration, &x.LinkedRequests, &x.ClientSuccesses, &x.ClientFailures, &x.LastError, &x.LastErrorAt, &x.StreamAborts, &x.Blacklisted); err != nil {
+		if err := rows.Scan(&x.AccountID, &x.AccountName, &x.ChannelID, &x.ChannelName, &x.ModelName, &x.Requests, &x.Successes, &x.FailedRequests, &x.QualityErrors, &x.FailedAttempts, &x.RateLimitErrors, &x.ServerErrors, &x.QualityErrorRate, &x.ErrorRateWith429, &x.ErrorConcentration, &x.LinkedRequests, &x.ClientSuccesses, &x.ClientFailures, &x.LastError, &x.LastErrorAt, &x.StreamAborts, &x.StreamAbortRate, &x.Blacklisted); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, x)
@@ -578,8 +637,8 @@ func (s *Service) AddBlacklist(ctx context.Context, in BlacklistInput) (*Blackli
 func (s *Service) SetBlacklistEnabled(ctx context.Context, id int64, enabled bool) error {
 	return s.store.SetBlacklistEnabled(ctx, id, enabled)
 }
-func (s *Service) ChannelErrorStats(ctx context.Context, accountID int64, window time.Duration, model string, limit, offset int) ([]ChannelErrorStat, int, error) {
-	return s.store.ChannelErrorStats(ctx, accountID, window, model, limit, offset)
+func (s *Service) ChannelErrorStats(ctx context.Context, f ChannelStatsFilter, limit, offset int) ([]ChannelErrorStat, int, error) {
+	return s.store.ChannelErrorStats(ctx, f, limit, offset)
 }
 func (s *Service) LogSyncStatuses(ctx context.Context) ([]UpstreamLogSyncStatus, error) {
 	return s.store.ListLogSyncStatuses(ctx)

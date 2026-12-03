@@ -31,11 +31,43 @@ func (h *A6PoolHandler) ChannelErrorStats(c *gin.Context) {
 			return
 		}
 	}
+	filter := a6pool.ChannelStatsFilter{
+		AccountID: accountID,
+		Window:    time.Duration(windowHours) * time.Hour,
+		Model:     strings.TrimSpace(c.Query("model")),
+		Sort:      strings.TrimSpace(c.Query("sort")),
+		Desc:      strings.TrimSpace(c.Query("order")) != "asc",
+	}
+	if filter.Sort != "" && !a6pool.IsValidChannelStatsSort(filter.Sort) {
+		response.BadRequest(c, "sort must be one of requests, quality_errors, quality_error_rate, error_rate_with_429, stream_aborts, stream_abort_rate")
+		return
+	}
+	switch order := strings.TrimSpace(c.Query("order")); order {
+	case "", "asc", "desc":
+	default:
+		response.BadRequest(c, "order must be asc or desc")
+		return
+	}
+	if raw := strings.TrimSpace(c.Query("min_requests")); raw != "" {
+		filter.MinRequests, err = strconv.Atoi(raw)
+		if err != nil || filter.MinRequests < 0 {
+			response.BadRequest(c, "min_requests must be a non-negative integer")
+			return
+		}
+	}
+	switch blacklist := strings.TrimSpace(c.Query("blacklist")); blacklist {
+	case "", "all":
+	case "only", "exclude":
+		filter.Blacklist = blacklist
+	default:
+		response.BadRequest(c, "blacklist must be all, only or exclude")
+		return
+	}
 	page, pageSize := response.ParsePagination(c)
 	if pageSize > 200 {
 		pageSize = 200
 	}
-	items, total, err := h.service.ChannelErrorStats(c.Request.Context(), accountID, time.Duration(windowHours)*time.Hour, strings.TrimSpace(c.Query("model")), pageSize, (page-1)*pageSize)
+	items, total, err := h.service.ChannelErrorStats(c.Request.Context(), filter, pageSize, (page-1)*pageSize)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
