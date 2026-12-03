@@ -24,7 +24,7 @@ func TestAdoptMembersFromRemotePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	for _, name := range []string{"253_a6pool.sql", "254_a6pool_pending_remove.sql", "259_a6_channel_error_stats.sql"} {
+	for _, name := range []string{"253_a6pool.sql", "254_a6pool_pending_remove.sql", "259_a6_channel_error_stats.sql", "260_a6_upstream_log_request_key.sql"} {
 		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

@@ -185,7 +185,9 @@ func (s *Service) SyncUpstreamLogs(ctx context.Context, accountID int64) (int, e
 }
 
 func buildUpstreamAttemptRows(accountID int64, item UpstreamLog) []upstreamAttemptRow {
-	if accountID <= 0 || item.ID <= 0 || item.CreatedAt <= 0 || strings.TrimSpace(item.ModelName) == "" {
+	// 幂等键是 request_id（A6 的 id 只是查询结果集序号，会随窗口滑动变化），
+	// 没有请求号的日志无法去重，直接跳过。
+	if accountID <= 0 || item.ID <= 0 || item.CreatedAt <= 0 || strings.TrimSpace(item.ModelName) == "" || strings.TrimSpace(item.RequestID) == "" {
 		return nil
 	}
 	createdAt := time.Unix(item.CreatedAt, 0).UTC()
@@ -354,7 +356,7 @@ func (st *Store) UpsertUpstreamLogAttempts(ctx context.Context, rows []upstreamA
 		res, err := tx.ExecContext(ctx, `INSERT INTO a6_upstream_log_attempt
 (account_id,log_id,request_id,attempt_index,channel_id,channel_name,model_name,subscription_id,token_id,log_type,attempt_success,request_count,request_success,request_failed,quality_error,rate_limit_error,status_code,error_code,created_at)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-ON CONFLICT(account_id,log_id,attempt_index) DO NOTHING`, row.accountID, row.logID, row.requestID, row.attemptIndex, row.channelID, row.channelName, row.modelName, row.subscriptionID, row.tokenID, row.logType, row.attemptSuccess, row.requestCount, row.requestSuccess, row.requestFailed, row.qualityError, row.rateLimitError, row.statusCode, row.errorCode, row.createdAt)
+ON CONFLICT(account_id,request_id,attempt_index) DO NOTHING`, row.accountID, row.logID, row.requestID, row.attemptIndex, row.channelID, row.channelName, row.modelName, row.subscriptionID, row.tokenID, row.logType, row.attemptSuccess, row.requestCount, row.requestSuccess, row.requestFailed, row.qualityError, row.rateLimitError, row.statusCode, row.errorCode, row.createdAt)
 		if err != nil {
 			return 0, err
 		}
