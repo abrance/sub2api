@@ -153,9 +153,16 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 			res.Message = "load members: " + err.Error()
 			return res, err
 		}
+		remote := pool.ActiveChannels()
+		local, err = r.adoptRemoteMembers(ctx, rule.ID, pool.ID, local, remote)
+		if err != nil {
+			res.Status = "error"
+			res.Message = err.Error()
+			return res, err
+		}
 		// 远端池才是"池里到底有谁"的唯一真相；本地表只提供入池快照
 		// （入池倍率/分数/时间）。这样即使本地与远端不一致，也不会累积漂移。
-		members = mergeMembers(pool.ActiveChannels(), local)
+		members = mergeMembers(remote, local)
 	}
 
 	// 3. 采集渠道（含不可用，便于发现池内渠道失效）
@@ -594,6 +601,28 @@ func hasDuplicatePriorities(pool *Pool) bool {
 		seen[*ch.UserPriority] = struct{}{}
 	}
 	return false
+}
+
+// adoptRemoteMembers 在新库/新规则接手已有池时，先把远端成员登记成本地 active。
+//
+// 不登记的话 pending_remove_rounds 无行可累加，非紧急移除会永远停在
+// 1/2 轮确认，池子只能加不能减。dry-run 不写库。
+func (r *Runner) adoptRemoteMembers(ctx context.Context, ruleID, poolID int64, local []MemberSnapshot, remote []PoolChannel) ([]MemberSnapshot, error) {
+	if r.opts.DryRun || len(local) > 0 || len(remote) == 0 {
+		return local, nil
+	}
+	adopt := make([]MemberSnapshot, 0, len(remote))
+	for _, c := range remote {
+		m := MemberSnapshot{ChannelID: c.ChannelID, ChannelName: c.ChannelName}
+		if c.UserPriority != nil {
+			m.Priority = *c.UserPriority
+		}
+		adopt = append(adopt, m)
+	}
+	if err := r.store.AdoptMembers(ctx, ruleID, poolID, adopt); err != nil {
+		return local, errors.New("adopt members: " + err.Error())
+	}
+	return r.store.Members(ctx, ruleID)
 }
 
 // mergeMembers 用远端池的在用渠道作为成员基准，本地快照补充入池信息。

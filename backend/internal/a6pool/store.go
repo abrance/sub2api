@@ -590,6 +590,28 @@ func (s *Store) SyncMembers(ctx context.Context, ruleID, subscriptionID int64, f
 	return s.BumpPendingRemove(ctx, ruleID, confirmRemove)
 }
 
+// AdoptMembers 把远端池里已有、本地却没有记录的渠道登记为 active。
+//
+// 迁移到新库或新规则接手已有池时本地成员表是空的。不登记的话
+// pending_remove_rounds 无处累加，非紧急移除会永远停在 1/2 轮确认，
+// 池子只能加不能减。joined_at 记为本轮，让新登记渠道先过防抖保护期。
+func (s *Store) AdoptMembers(ctx context.Context, ruleID, subscriptionID int64, members []MemberSnapshot) error {
+	if len(members) == 0 {
+		return nil
+	}
+	for _, m := range members {
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO a6_pool_member
+				(rule_id, subscription_id, channel_id, channel_name, state, priority, joined_at)
+			VALUES ($1, $2, $3, NULLIF($4, ''), 'active', $5, NOW())
+			ON CONFLICT (rule_id, channel_id) DO NOTHING`,
+			ruleID, subscriptionID, m.ChannelID, m.ChannelName, m.Priority); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // BumpPendingRemove 推进防抖计数：本轮被判"应移出"的 +1，其余清零。
 func (s *Store) BumpPendingRemove(ctx context.Context, ruleID int64, confirmRemove []int64) error {
 	ids := confirmRemove
