@@ -90,57 +90,81 @@ done
 > 双保险：即使 CDN 超时没调，源站侧 `GATEWAY_STREAM_EARLY_PING_SECONDS=3` 也会在 3s
 > 写出 SSE 注释帧，让字节先流动起来。但**非流式请求没有这层保护**，它完全依赖 CDN 这个参数。
 
-## 四、WebSocket 参数
+## 四、WebSocket：这条 CDN 实际不可用
 
-代码侧（`gateway.openai_ws.*`，本项目默认值）：
+### 4.1 实测结论
 
-| 参数 | 默认 | 含义 |
+| 项 | 结果 | 来源 |
 |---|---|---|
-| `enabled` | `true` | 全局开关 |
-| `apikey_enabled` | `true` | 允许 APIKey 账号走 WS |
-| `client_first_message_timeout_seconds` | `30` | 握手后等首帧 `response.create` |
-| **`ingress_inter_turn_idle_timeout_seconds`** | **`300`** | ★ 两轮之间允许的空闲 |
-| `max_ingress_connections_per_api_key` | `64` | 每 key 并发 WS 连接上限 |
-| `mode_router_v2_enabled` | `false` | 关时只看账号级开关 |
-| `ingress_mode_default` | `ctx_pool` | 入站模式 |
+| 握手 `101 Switching Protocols` | **能透传** | 实测 2026-12-04 |
+| 空闲超时 | **15.00s，硬编码不可调** | 实测 + 官方文档 |
+| 控制台配置项 | **不存在** | 腾讯云 CDN 产品已把 WS 配置迁至 EdgeOne |
 
-CDN 侧应配：
+实测（握手后不发任何帧）：
 
-| 参数 | 建议值 | 理由 |
-|---|---|---|
-| WebSocket 开关 | **开启** | 关闭时平台仍支持 WS，但**空闲超时默认只有 15s** |
-| WebSocket 超时 | **300s** | 与 `ingress_inter_turn_idle_timeout_seconds=300` 对齐；CDN 产品上限即 300s |
-| 回源 HTTP 版本 | **HTTP/1.1** | WS 在 h2 上要 RFC 8441，CDN 基本不实现 |
-
-注意事项（官方文档）：
-
-1. WebSocket 属于**动态资源**，无需配任何缓存规则，同时要求源站支持 WS。
-2. WS 原是 **ECDN 全站加速**的功能；「CDN 网页小文件加速 / 大文件下载 / 音视频点播」
-   加速类型下 WS 连接容易断或失败。生产用整站加速更稳。
-3. 若控制台只允许 65s（部分 ECDN API 的参数上限），就把应用侧
-   `ingress_inter_turn_idle_timeout_seconds` 调到 **60**，让应用先主动关，
-   而不是被 CDN 无预警拆掉。
-
-### 但 WS 当前实际上不可用（与 CDN 无关）
-
-所有 openai 账号的 WS v2 都是关闭的：
-
-```sql
-select id, extra->>'openai_apikey_responses_websocket_v2_enabled'
-from accounts where platform='openai';
--- 1/2/3/10/11 全部 false，mode=off
+```
+[0.32s] 握手: HTTP/1.1 101 Switching Protocols
+[0.32s] 握手完成，之后不发任何帧，看多久被断
+[15.32s] ★ TCP 关闭      ← 15.32 - 0.32 = 空闲正好 15.00s，且无关闭帧
 ```
 
-`service/openai_ws_protocol_resolver.go` 里 `IsOpenAIResponsesWebSocketV2Enabled()==false`
-→ 返回 `account_disabled` → 调度阶段就被排除，握手成功后立刻下发关闭帧：
+**没有服务端关闭帧、TCP 被静默切断** → 断点在 CDN，不在 nginx 或网关。
+
+官方原文（[CDN WebSocket 配置](https://cloud.tencent.com/document/product/228/75043)）：
+
+> CDN 原全站加速 WebSocket 配置功能已经全部迁移到腾讯云 EdgeOne 控制台。
+> WebSocket 超时配置开关为 off 时，平台仍支持 WebSocket 连接，此时超时时间默认为 15 秒。
+> 在加速类型为 CDN 网页小文件加速 / 大文件下载加速 / 音视频点播加速时，使用 websocket 连接容易断开或失败。
+
+所以「不支持」的准确含义是：**透传握手，但不提供任何保障，15s 空闲硬断且无法调整**。
+调超时要 ECDN 全站加速域名（上限 300s）或 EdgeOne。
+
+### 4.2 为什么 15s 对 sub2api 是致命的
+
+应用侧 `gateway.openai_ws.ingress_inter_turn_idle_timeout_seconds = 300`（默认），
+设计上允许两轮之间空闲 5 分钟。而人在两轮对话之间停顿轻松超过 15s。
+
+CDN 先拆 → 客户端表现为「莫名断线」，且**查不到**：nginx 只有一条 101 记录，
+之后什么都没了（字节根本没到源站）。
+
+### 4.3 三重不可用，目前全面放弃 WS
+
+| 障碍 | 现状 |
+|---|---|
+| CDN | 15s 空闲硬断，不可调 |
+| 账号级开关 | 所有 openai 账号 `openai_apikey_responses_websocket_v2_enabled = false`，`mode=off` |
+| 上游 | `api.a6api.vip` / `api.codekey.ai` 是第三方兼容上游，大概率无 Responses WS 端点 |
+
+`service/openai_ws_protocol_resolver.go` 里开关为 false 时返回 `account_disabled`，
+调度阶段就排除，握手成功后立刻下发关闭帧：
 
 ```
 no available OpenAI accounts supporting model: gpt-5.6-sol (pool=1, filtered: excluded=1)
 ```
 
-**结论：CDN 的 WS 参数先按 300s 配好放着即可。** 在开启账号级开关前，配了也没流量。
-开启前需确认上游（a6api / codekey）是否真有 Responses WebSocket 端点——它们是第三方兼容上游，
-大概率没有，开了只会多一条 path 没有收益。
+### 4.4 三条路（建议 A）
+
+| 方案 | 代价 | 评价 |
+|---|---|---|
+| **A. 只用 HTTP SSE** | 0 | ✅ 已实测全通（含 69.9s 慢首字节）。Codex / Pi 走 HTTP 完全可用 |
+| B. WS 走独立子域绕过 CDN | 一条 DNS + nginx server 块，`proxy_read_timeout` 已够 | 仅当确认上游真有 WS 端点且确需长连接时 |
+| C. 迁移 EdgeOne | 换 CDN 产品，全套配置重做 | 为一个形态不明的特性换 CDN，不值 |
+
+**当前结论：不配 CDN 的 WS 参数（没有这个参数），也不开账号级 WS 开关。**
+若将来要用 B，需确认：上游有真实 WS 端点 → 勾账号开关 →
+WS 子域上的 `proxy_read_timeout` 与应用侧 idle 超时对齐。
+
+### 4.5 代码侧参数（留着备查）
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `openai_ws.enabled` | `true` | 全局开关 |
+| `openai_ws.apikey_enabled` | `true` | 允许 APIKey 账号走 WS |
+| `openai_ws.client_first_message_timeout_seconds` | `30` | 握手后等首帧 `response.create` |
+| `openai_ws.ingress_inter_turn_idle_timeout_seconds` | `300` | 两轮之间允许的空闲 |
+| `openai_ws.max_ingress_connections_per_api_key` | `64` | 每 key 并发 WS 连接上限 |
+| `openai_ws.mode_router_v2_enabled` | `false` | 关时只看账号级开关 |
+| `openai_ws.ingress_mode_default` | `ctx_pool` | 入站模式 |
 
 ## 五、nginx 站点配置
 
@@ -173,7 +197,7 @@ map $http_upgrade $connection_upgrade {
 判定：只有带 `X-Tencent-Ua: Qcloud`（真的从 CDN 回源）才认 XFF，且取最后一跳。
 直连源站伪造 `X-Forwarded-For: 9.9.9.9` 时 `ua=-`，`real=$remote_addr`，伪造被忽略。
 
-### 5.2 主 location（SSE / WS 必需项）
+### 5.2 主 location（SSE 必需项；WS 头留着备用）
 
 ```nginx
 client_max_body_size 64m;
@@ -205,7 +229,8 @@ location / {
   客户端报 `unexpected EOF`。
 - `proxy_http_version 1.1` 是 WS 和 keepalive 的前提。
 - `Upgrade` + `Connection $connection_upgrade` 两行是 `GET /responses` WS 的关键，
-  缺了会退化成普通 HTTP 请求。
+  缺了会退化成普通 HTTP 请求。nginx 这侧是好的（能回 101），但上游 CDN 15s 拆连
+  （见 §四），所以这两行目前**只对直连源站的客户端有用**。
 
 另有 gzip（`gzip_min_length 256`）、HSTS、`X-Frame-Options: SAMEORIGIN` 等安全头。
 注意响应头里会出现**两组** `X-Content-Type-Options` / `X-Frame-Options`（nginx 和 sub2api 各一组），

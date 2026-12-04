@@ -94,7 +94,8 @@ compose 里另外固定的：`AUTO_SETUP: "true"`、`SERVER_MODE: release`、`OP
 | 源站 `POST /v1/responses` stream | `200`，11 事件，含 `response.completed` |
 | 经 CDN stream | `200`，11 事件，`X-Cache-Lookup: Cache Miss` |
 | 经 CDN 非流式（长输出） | `200`，TTFB 17.94s，5617 字节 |
-| 经 CDN WS 握手 | `101 Switching Protocols` |
+| 经 CDN WS 握手 | `101 Switching Protocols`（CDN 透传） |
+| WS 空闲 15s | ❌ CDN 静默拆连（15.00s，不可调） |
 | WS 首帧 `response.create` | ❌ `no available OpenAI accounts … (filtered: excluded=1)` |
 
 `usage_logs` 落库确认路由正确：
@@ -105,7 +106,8 @@ inbound_endpoint | upstream_endpoint | stream | first_token_ms
 /v1/responses    | /v1/responses     | f      |   —
 ```
 
-**结论：HTTP 版 Responses（流式 + 非流式）可用；WS 版不可用，卡在账号开关。**
+**结论：HTTP 版 Responses（流式 + 非流式）可用；WS 版三重不可用**（CDN 15s 硬断 +
+账号开关全 off + 上游大概率无 WS 端点），详见 [cdn-nginx.md §四](./cdn-nginx.md)。
 
 ## 四、已知问题
 
