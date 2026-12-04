@@ -281,7 +281,33 @@ CDN 判的是首字节（body），所以「头已发、body 为空」也必须�
 
 ### 11.2 代价（已知）
 
-一旦提前写了帧，就不能再靠「换账号」改写 HTTP 状态码，失败会退化为流内 `error` 事件。
+一旦提前写了帧，就不能再靠「换账号」改写 HTTP 状态码。但**不同失败路径的表现并不一样**，
+早发帧之后的各种上游结果实测如下（2026-12-04，`StreamEarlyPingSeconds=1` + 上游延迟 1.2s）：
+
+| 上游结果 | 客户端实际收到 | 是否合法 |
+|---|---|---|
+| 429 / 5xx（可换号） | `: keepalive` 后接新账号的正常事件流 | ✅ |
+| 传输层重置 / 超时（可换号） | 同上 | ✅ |
+| 换号耗尽 | `: keepalive` 后接 `event: error` | ✅ |
+| 非换号 4xx（400/403/cyber_policy） | `: keepalive` 后接裸 JSON `{"error":{...}}` | ❌ 见下 |
+
+**已知缺陷（未修，暂记录）：** 最后一行不合法。这类错误走
+`service/openai_gateway_upstream_errors.go` 的 `handleErrorResponse`，那里用 `c.JSON` /
+`c.Data` 写响应；此时 200 头已发出，`WriteHeader` 变成空操作，JSON body 被直接追加
+到 SSE 流尾部。
+
+实际影响**不是数据损坏**：SSE 规范下不带 `event:`/`data:` 前缀的行会被客户端丢弃，所以
+客户端看到的是「200 + 注释帧 → 流结束」，严格 SDK（Codex CLI / Pi）报
+`stream closed before response.completed`。真正的损失是**上游的真实错误（400 + 具体 message）
+被吞掉**，排查时只剩一个「空流」。计费与账号状态不受影响。
+
+触发需三个条件同时成立：stream 请求 + 上游响应头耗时超过阈值 + 上游返回非换号 4xx。
+4xx 通常立刻返回，慢响应基本都是可换号的 429/503，所以命中率低。
+
+修复方向：`doUpstreamWithEarlyPing` 写完帧后打一个 context 标记，
+`handleErrorResponse` 据此把 `c.JSON` 改写成 SSE `event: error` 帧（约 10 行 + 一个
+「慢 + 400」回归用例）。
+
 所以默认 `0` 关闭，按需开启。
 
 ### 11.3 本机 k3s 回归结果
@@ -295,7 +321,27 @@ CDN 判的是首字节（body），所以「头已发、body 为空」也必须�
 
 日志：`[stream] early ping sent after 3s while waiting for upstream headers (account=2)`
 
-### 11.4 怎么复现这套回归
+### 11.4 与上游 #8933「重置重试」的共存（2026-12-04 修复）
+
+上游新增了「连接在首字节前被 reset → 同账号重放一次」的逻辑（#8933，
+`openai_upstream_connection_reset.go`）。它用 `OpenAICompactKeepaliveAdjustedWrittenSize(c)`
+与「本次尝试开始前的快照」比对，相等才允许重放；该函数会把心跳字节从 `c.Writer.Size()`
+里减掉，只剩心跳时归一化成 `-1`（gin 的 `noWritten` 哨兵）。
+
+早发帧写出的 `": keepalive\n\n"`（12 字节）必须计入
+`recordOpenAIStreamKeepaliveBytes(c, n)`，否则：
+
+```
+快照（早发帧前） = -1
+此刻（早发帧后） = 12     ← 12 - 0，未减任何心跳
+-1 == 12 ?      → false   ← 重放被永久禁用
+```
+
+登记后两边的值都归一化为 `-1`，重放窗口恢复。回归用例：
+`TestOpenAIForwardRetriesConnectionResetAfterEarlyPingKeepalive`
+（去掉那一行调用则用例失败）。
+
+### 11.5 怎么复现这套回归
 
 ```bash
 # 1) 起桩（20s 才回头）
