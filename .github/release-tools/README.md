@@ -1,30 +1,43 @@
 # Release matrix
 
-The release workflow builds the frontend once, then runs each configured Go target on its own Linux runner. `CGO_ENABLED=0` permits cross-compilation. The target matrix is read from `.goreleaser.yaml`, including its exclusions; simple releases select Linux amd64 only.
+Release 工作流只在两种情况下运行：推送 `v*` / `opt-v*` tag，或手动 `workflow_dispatch`。
+它同时只服务一个目标：**linux/amd64 的 GHCR 镜像**。
 
-Each build uses GoReleaser OSS in snapshot mode with the selected release version and one target. Archive naming, bundled files, Go flags and release templates remain in the existing GoReleaser configurations. Every archive is accompanied by its source commit, target, version and SHA256. The publishing job verifies the complete matrix before building images or publishing. It uses GoReleaser's `extra_files` support to publish existing archives and checksums, with builds disabled. No Pro license is needed.
+流程：`prepare` 解析一个提交和矩阵（`release_matrix.py plan --simple`，矩阵固定为
+`[{"goos":"linux","goarch":"amd64"}]`）→ `build-frontend` 构建前端到
+`backend/internal/web/dist/` → `build-binaries` 用 GoReleaser snapshot 模式编出单个
+`sub2api_<version>_linux_amd64.tar.gz`，连同 `manifest-linux-amd64.json`（含 sha、
+version、target、archive、sha256）作为 artifact 上传 → `image` 校验归档、
+抽取其中的 `sub2api` 二进制构造 Docker 上下文，再由 `release-images.sh` 用 buildx
+构建并推送 `ghcr.io/<owner>/sub2api`，标签为 `<version>-amd64`、`<version>`、`latest`。
 
-Go caches are isolated by target and refreshed on each source commit, with fallback to the preceding target cache. Save uses the original restore key, even if a build hook changes `go.sum`. Matrix jobs upload uniquely named artifacts. The publishing job extracts only the regular Linux binary from each verified archive and restores its executable permission before constructing Docker contexts. QEMU remains limited to runtime-image instructions. DockerHub images are omitted when its credentials are absent; GHCR is always retained. Simple mode still publishes only the amd64 GHCR image and the simple release description.
+不再发布 GitHub Release 资产、校验和文件、DockerHub 镜像或多架构 manifest，
+因此没有 QEMU、没有 DockerHub secrets、也没有发布后的 VERSION 回写；`CGO_ENABLED=0`
+让交叉编译不依赖 CGO。
 
-All build jobs use the commit resolved by `prepare`, including a manual release's selected tag. Helper scripts come from the workflow revision and are passed as a run-local artifact, so older application tags do not need to contain the new scripts. The workflow serializes release runs to prevent simultaneous updates to moving image tags.
+矩阵每个目标有独立 Go cache，键包含提交 SHA，保存时复用原始 restore key（即使
+build hook 改了 `go.sum`）。build 与 image 之间只用 artifact 传递，不重复编译。
 
-## Validate without publication
+helper 脚本来自工作流所在 revision，并通过 artifact 传入运行环境，因此发布老的
+application tag 时不需要该 tag 里已有这些脚本。工作流按仓库串行，避免并发改
+`latest` 这类移动 tag。
 
-From a branch containing this workflow:
+## 不发布地验证
 
 ```bash
-gh workflow run release.yml --ref <branch> \
-  -f tag=<branch> -f dry_run=true -f simple_release=false
+gh workflow run release.yml --ref <branch> -f tag=<branch> -f dry_run=true
 ```
 
-A dry run builds all selected archives and both runtime images, verifies artifact provenance and produces the final checksum file. It exports images locally as OCI archives instead of pushing them. It skips registry logins, GitHub Release publication, DockerHub description updates, Telegram notifications and VERSION synchronization. Test the simple path separately with `simple_release=true`.
+dry run 会完整编译、校验 provenance 并构建镜像，但镜像以
+`type=oci,dest=$RUNNER_TEMP/sub2api-amd64.oci.tar` 输出到 `release-dry-run-images`
+artifact，不登录 registry、不推送。
 
-Dry-run artifacts are available in the Actions run, including `release-dry-run-report`. Compare job start/end times, GoReleaser's build duration and cache restore results. Do not present an initial cold-cache run as a warmed-cache benchmark; publishing network time is not measured by dry runs.
-
-Helper checks:
+## helper 自检
 
 ```bash
 python -m pip install -r .github/release-tools/requirements-release.txt
-python -m unittest discover -s .github/release-tools -p 'test_release_matrix.py'
+python -c "import sys;sys.path.insert(0,'.github/release-tools');import release_matrix as r;print(r.targets(True))"
 bash -n .github/release-tools/release-images.sh
 ```
+
+第二条应输出 `[{'goos': 'linux', 'goarch': 'amd64'}]`。

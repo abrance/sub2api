@@ -15,16 +15,11 @@ builds:
       - -tags=embed
     env:
       - CGO_ENABLED=0
+    # 本 fork 只发布 linux/amd64 镜像，不再产出归档给其他平台
     goos:
       - linux
-      - windows
-      - darwin
     goarch:
       - amd64
-      - arm64
-    ignore:
-      - goos: windows
-        goarch: arm64
     ldflags:
       - -s -w
       - -X main.Commit={{.Commit}}
