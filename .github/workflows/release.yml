@@ -63,7 +63,9 @@ jobs:
           REQUESTED_REF: ${{ inputs.tag || github.ref_name }}
         run: |
           # 只用 simple 目标集：linux/amd64 单架构 GHCR
-          args=(--ref "$REQUESTED_REF" --simple)
+          # --allow-version-mismatch：本 fork 的 opt-v<上游版本>-<序号> tag 不回写 VERSION，
+          # plan 会把 tag 版本写进 VERSION artifact，产出的二进制版本号仍然正确
+          args=(--ref "$REQUESTED_REF" --simple --allow-version-mismatch)
           if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           python "$RUNNER_TEMP/release-tools/release_matrix.py" plan "${args[@]}"
       - uses: actions/upload-artifact@v7

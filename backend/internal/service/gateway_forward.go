@@ -166,9 +166,12 @@ func doUpstreamWithEarlyPing(cfg *config.Config, c *gin.Context, stream bool, ac
 	if !c.Writer.Written() {
 		c.Writer.WriteHeader(http.StatusOK)
 	}
-	if _, err := io.WriteString(c.Writer, ": keepalive\n\n"); err != nil {
+	if n, err := io.WriteString(c.Writer, ": keepalive\n\n"); err != nil {
 		logger.LegacyPrintf("service.gateway", "[stream] early ping write failed (account=%d): %v", accountID, err)
 	} else {
+		// 记入 keepalive 字节，避免这一帧被 OpenAICompactKeepaliveAdjustedWrittenSize
+		// 当成「客户端可见输出」，从而误判重置重试已有输出、放弃换账号。
+		recordOpenAIStreamKeepaliveBytes(c, n)
 		c.Writer.Flush()
 		logger.LegacyPrintf("service.gateway", "[stream] early ping sent after %s while waiting for upstream headers (account=%d)", delay, accountID)
 	}

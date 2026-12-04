@@ -1,0 +1,48 @@
+name: Sync upstream
+
+# 把 Wei-Shaw/sub2api:main 定期合进 abrance/dev。
+# 冲突时不合，改为开 PR 让人工处理；干净时直接 push。
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: abrance/dev
+          fetch-depth: 0
+      - name: Merge upstream main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已是最新，无需同步"
+            exit 0
+          fi
+          behind=$(git rev-list --count HEAD..upstream/main)
+          if git merge --no-edit upstream/main; then
+            git push origin HEAD:abrance/dev
+            echo "已合并 $behind 个上游提交" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::error::合并冲突，需人工处理"
+          git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+          exit 1
