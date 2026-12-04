@@ -11,7 +11,7 @@
 | [2026-11-30-chat-completions-502-429.md](./2026-11-30-chat-completions-502-429.md) | 17:00 后 502/429/503 三类报错，A6 工单材料，`upstream_request_id_header` 配置 |
 | [2026-12-01-ds-inai-upstream-502.md](./2026-12-01-ds-inai-upstream-502.md) | 账号 #7 iNai 持续 502，根因在上游；单账号分组的结构性风险；`499 + 0 字节` 判据 |
 | [2026-12-01-pi-stream-unexpected-eof.md](./2026-12-01-pi-stream-unexpected-eof.md) | pi 长回复中途 `unexpected EOF`；根因 nginx `proxy_buffering` → 真因腾讯云 CDN 回源首字节超时 10s；早发帧修复与上线验证 |
-| [2026-12-03-a6-stream-commit-failure.md](./2026-12-03-a6-stream-commit-failure.md) | A6 `smart_route_stream_commit_failure`：流式已提交后商家断流；只打 >150k 上下文；A6 记成功计费的盲区；分层判据与待验证假设 |
+| [2026-12-03-a6-stream-commit-failure.md](./2026-12-03-a6-stream-commit-failure.md) | A6 `smart_route_stream_commit_failure`：流式已提交后商家断流；只打 >150k 上下文；A6 记成功计费的盲区；分层判据与待验证假设；A6 工单已确认「渠道 3737 上游过载」 |
 | [2026-12-02-opt-release-and-deploy.md](./2026-12-02-opt-release-and-deploy.md) | 本 fork 的 tag 约定 `opt-v<上游版本>-<序号>`；goreleaser 不接受 `/`；Release 污染 main 的 VERSION；cops GitOps 部署 sub2api；GHCR 拉不动的绕法 |
 
 工具：[`tools/slow_sse_stub.py`](./tools/slow_sse_stub.py) —— 可控慢速上游桩（先吐一个 chunk，静默 N 秒，再正常收尾或直接断连），用来复现流式截断类问题。
