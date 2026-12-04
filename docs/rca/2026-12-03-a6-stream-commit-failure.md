@@ -229,6 +229,95 @@ gpt-5.6-sol / gpt-6.1-sol 是推理型，prefill 后可能长时间在 reasoning
    - 这种请求是否可以向商家追偿/标记（我们被计费了）
    - 平台是否支持「提交前探测」（发送首包前先确认商家可用）
 
+## 七点五、已落地的处理（2026-12-04）
+
+上面四条建议里 2/3/4 已经做完，1 未做。落地形态与操作方式：
+
+### 1. 统计：新增「流中断」列（`0.2.28-5`）
+
+`ChannelErrorStats` 增加 `stream_aborts` 与 `stream_abort_rate`：
+
+```sql
+WITH stream_aborts AS (
+  SELECT e.account_id, e.channel_id, e.model_name,
+         substring(o.upstream_error_message from 'request_id: ([^ ]+)') rid
+  FROM ops_error_logs o
+  JOIN attempts e ON e.request_id = substring(o.upstream_error_message from 'request_id: ([^ ]+)')
+  WHERE o.created_at >= NOW()-make_interval(secs=>$1)-interval '1 hour'
+    AND o.upstream_errors::text LIKE '%smart_route_stream_commit_failure%'
+)
+```
+
+页面上「上游错误统计」可直接按「流中断 / 流中断率」排序、按最小请求数与黑名单状态筛选，
+然后点该行「加入黑名单」。
+
+> 关键点：A6 侧把这类请求记成功，所以**不能**从 A6 日志口径统计；
+> 必须用 sub2api 自己的 `ops_error_logs` 反查 request_id 再归因到渠道。
+
+### 2. 人工黑名单：真正参与选路（`0.2.28-5`）
+
+之前黑名单只落库、不影响选路。现在：
+
+- `Runner.Run` 在评分前按 `(账户, 渠道, 模型)` 剔除，`Result.blacklisted` + `blacklisted:N` 告警
+- 试算/预览同口径剔除并标 `rejected=blacklisted`，避免「页面说能入池、实际不会」
+- 候选全被剔除时规则 `skipped`，不发写请求
+- 撤销 = 黑名单页把 `enabled` 关掉，下一轮生效
+
+### 3. 自动熔断：只降优先级，不踢出池（`0.2.28-7`，迁移 261）
+
+`a6_channel_breaker(account_id, channel_id, model_name, until, hits, last_reason)`。
+
+| 触发（30 分钟窗口） | 动作 |
+|---|---|
+| 1 个流中断请求 | 优先级降到最低，2 小时 |
+| ≥2 个 | 6 小时 |
+| 到期 | 规则下一轮重算优先级自动回正，无需清理任务 |
+
+实现要点（踩过的坑都在这）：
+
+- **幂等**：每轮同步取「窗口内不同 request_id 数」快照，用 `GREATEST` 合并；
+  否则 5 分钟跑一次会把 hits 越加越大
+- **只降优先级**：命中渠道排到 `final` 队尾 → `Priorities()` 给最低值。
+  踢出池会缩小池、可能撞 `min_pool_size` 或单轮幅度限制
+- **必须补写回**：池成员不变时原来不写池，优先级改了等于没改 →
+  加 `prioritiesDrifted()` 判定，走 `replacePool` 并记 `ActionEnforce / priority_drift`
+- **不占日变更配额**：`CountChangesSince` 只统计 `add`/`remove`，优先级写回不计入
+- **日变更上限**：默认与存量都从 200 提到 500（`ALTER COLUMN ... SET DEFAULT 500` + `UPDATE`）
+
+验证方式（不制造真实故障）：
+
+```bash
+# 1) 用线上数据确认信号能命中（只读）
+#    SELECT ... GROUP BY account_id,model_name,channel_id
+# 2) 手工插一条 breaker，然后跑规则试算（dry-run 不写池）
+INSERT INTO a6_channel_breaker(account_id,channel_id,model_name,until,hits,last_reason)
+VALUES (1,3737,'gpt-6.1-sol', NOW()+interval '10 minutes', 2, 'manual-verify');
+POST /api/v1/admin/a6pool/rules/14/preview
+#   期望：breaker_active=1、warnings 含 breaker:1、message=would rewrite channel priorities
+DELETE FROM a6_channel_breaker WHERE last_reason='manual-verify';
+```
+
+### 4. 对用户隐藏上游细节（配置，无需改代码）
+
+sub2api 已有「错误透传规则」，且**流内 `response.failed` 也会走它**
+（`applyOpenAIStreamFailedErrorPassthroughRule`，chat/completions 与 responses 两条路径都有），
+所以不用改代码，配一条规则即可：
+
+```
+platforms        openai
+keywords         smart_route_stream_commit_failure, 智能路由流式响应中途失败   （match_mode=any）
+passthrough_body false
+passthrough_code true
+custom_message   上游服务在流式响应中中断，请重新发起本次请求。
+skip_monitoring  false    ← 原始文案仍写进 ops_error_logs，排障不受影响
+```
+
+注意关键词匹配的是**归一化后**的 body（`response.error` 会被拉平成 `error`），
+所以既能匹配 A6 的英文错误码，也能匹配中文文案；用错误码更稳（文案会变）。
+
+回归测试：`internal/service/a6_stream_failure_passthrough_test.go`
+（命中 → 客户端文案被替换且不含 `request_id`；`response.completed` 不误伤）。
+
 ## 八、未做 / 风险
 
 - 没有对商家侧打断原因做实测复现（需要长上下文请求 + 多轮直连 A6，成本高、会消耗额度）。

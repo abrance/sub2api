@@ -12,6 +12,8 @@
 | [2026-12-01-ds-inai-upstream-502.md](./2026-12-01-ds-inai-upstream-502.md) | 账号 #7 iNai 持续 502，根因在上游；单账号分组的结构性风险；`499 + 0 字节` 判据 |
 | [2026-12-01-pi-stream-unexpected-eof.md](./2026-12-01-pi-stream-unexpected-eof.md) | pi 长回复中途 `unexpected EOF`；根因 nginx `proxy_buffering` → 真因腾讯云 CDN 回源首字节超时 10s；早发帧修复与上线验证 |
 | [2026-12-03-a6-stream-commit-failure.md](./2026-12-03-a6-stream-commit-failure.md) | A6 `smart_route_stream_commit_failure`：流式已提交后商家断流；只打 >150k 上下文；A6 记成功计费的盲区；分层判据与待验证假设；A6 工单已确认「渠道 3737 上游过载」 |
+| [2026-12-03-a6pool-cloud2-takeover.md](./2026-12-03-a6pool-cloud2-takeover.md) | A6 路由池从 k3s 切到 cloud2 的顺序与验证；两个静默 bug（本地成员表为空导致池子只能加不能减、A6 日志 `id` 不是稳定主键导致增量同步只进不出）；`A6POOL_ENC_KEY` 走 `SECRET_ENV` |
+| [2026-12-04-github-actions-disabled-fork.md](./2026-12-04-github-actions-disabled-fork.md) | public fork 的 Actions 被 GitHub 禁用：push 不触发、dispatch 422；排查（计费/权限/fork 状态）；手工出镜像（内嵌前端二进制 + overlay 上一版镜像 + 手动 push GHCR）仍可走 cops 部署 |
 | [2026-12-02-opt-release-and-deploy.md](./2026-12-02-opt-release-and-deploy.md) | 本 fork 的 tag 约定 `opt-v<上游版本>-<序号>`；goreleaser 不接受 `/`；Release 污染 main 的 VERSION；cops GitOps 部署 sub2api；GHCR 拉不动的绕法 |
 
 工具：[`tools/slow_sse_stub.py`](./tools/slow_sse_stub.py) —— 可控慢速上游桩（先吐一个 chunk，静默 N 秒，再正常收尾或直接断连），用来复现流式截断类问题。
@@ -98,6 +100,18 @@
 22. **origin 在 CDN 后面，`$remote_addr` 是 CDN 节点 IP**。`X-Forwarded-For` 末位才是真实客户端，
     CDN 回源固定带 `X-Tencent-Ua: Qcloud`。源站公网 IP 可直连，所以不能无脑信任 XFF，
     要「带 Qcloud 头才认 + 取最后一跳」。腾讯云 CDN 回源超时默认 TCP 5s / 首字节 10s。
+
+23. **`a6_pool_rule` 每轮 `noop` 不一定是健康**。`no write; pending removal confirmation` 恒久不变
+    且 `a6_pool_member` 为 0 行 = 本地成员表空，非紧急移除永远确认不了，池子只能加不能减。
+    详见 [A6 池切换 RCA](./2026-12-03-a6pool-cloud2-takeover.md)。
+24. **上游日志的 `id` 可能只是分页序号**。A6 `/api/log/self` 的 `id` 是当前结果集内序号，
+    窗口滑动就变；幂等键必须用 `request_id`，否则增量同步"成功但一行也写不进"。
+25. **`push` 后没有新 workflow run，先用 `workflow_dispatch` 拿明确报错**。
+    `HTTP 422: Actions has been disabled for this repository` = 仓库级禁用（public fork 常见），
+    `actions/permissions` API 显示 enabled 也不可信。详见
+    [Actions 被禁用 RCA](./2026-12-04-github-actions-disabled-fork.md)。
+26. **`/opt/cops/secrets/*.env` 是 CI 生成物**，手工追加的变量会在下次部署被整份重写覆盖；
+    新密钥必须走 GitHub secret + `app.conf` 的 `SECRET_ENV` + `compose.yaml` 的 environment。
 
 ## 复现用的基础命令
 

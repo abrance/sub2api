@@ -436,3 +436,69 @@ location / {
 | HTTP/2 | 未开 |
 | 上游 keepalive | `Connection: close`（无 Upgrade 时），每个请求新建到 8080 的 TCP |
 | 配置纳管 | nginx 配置不在 cops 仓库里，属于 GitOps 之外的漂移区 |
+
+## 附录 H：A6 上游渠道排错（统计 → 黑名单 → 熔断）
+
+链路：`GET /api/log/self` 明细同步到本地 → 与 `usage_logs` / `ops_error_logs` 按
+`upstream_request_id` 关联 → 按「账户 + 渠道 + 模型」聚合。
+
+### H.1 看什么
+
+管理后台「上游管理 → 上游错误统计」。过滤只有四个，够用：
+
+| 过滤 | 用途 |
+|---|---|
+| 上游账户 / 时间窗（1/6/24h） | 基础范围 |
+| 模型 | 定位到具体模型 |
+| 最小请求数（≥5/10/50） | 滤掉「3 个请求 1 个错 = 33%」的噪声 |
+| 黑名单状态（全部 / 仅已拉黑 / 排除已拉黑） | 只看待处理或已处理的 |
+
+指标与判读：
+
+- `质量错误率` = 质量错误 / 请求数（5xx、超时、网络、能力外的失败）
+- `含429错误率` = 质量错误 + 429，**按请求去重**，同一请求先 502 后 429 不会重复计
+- `流中断` / `流中断率`：A6 提交流之后商家断流（`smart_route_stream_commit_failure`）。
+  A6 把它记成成功并计费，所以这个数**只能**从 sub2api 自己的 `ops_error_logs` 反查 request_id 得到
+- `错误集中度` = 该渠道质量错误 / 同账户同模型全部质量错误；接近 100% 说明问题集中在这一个渠道
+- `已关联/总数`：能对上 sub2api 请求记录的占比。关联率低（例如 <50%）时，这行数据不要下结论
+
+排序：点表头（请求数 / 质量错误 / 质量错误率 / 流中断 / 流中断率 / 含429错误率）切换升降序。
+
+### H.2 处置
+
+1. **人工黑名单**（长期、硬排除）：统计行点「加入黑名单」，键是 `账户 + 渠道 + 模型`。
+   下一轮规则（≤5 分钟）生效；规则详情里出现 `blacklisted:N` 告警。
+   撤销：黑名单页把 `enabled` 关掉。
+2. **自动熔断**（短期、软降级）：`a6_channel_breaker` 表。30 分钟窗口内 1 个流中断 → 优先级降到最低 2 小时；
+   ≥2 个 → 6 小时；到期后规则下一轮重算自动恢复。规则结果里显示 `breaker:N`。
+3. **对用户隐藏上游细节**：错误透传规则（管理后台「错误透传」），关键词
+   `smart_route_stream_commit_failure`，`passthrough_body=false` + 自定义文案，
+   `skip_monitoring=false` 保证原始信息仍进 `ops_error_logs`。
+
+### H.3 常见查询
+
+```sql
+-- 近 24h 各渠道流中断
+select e.channel_id, e.model_name, count(distinct e.request_id) aborts
+from a6_upstream_log_attempt e
+join ops_error_logs o
+  on o.upstream_errors::text like '%smart_route_stream_commit_failure%'
+ and substring(o.upstream_error_message from 'request_id: ([^ ]+)') = e.request_id
+where e.created_at > now() - interval '24 hours'
+group by 1,2 order by 3 desc;
+
+-- 当前生效的熔断
+select account_id, channel_id, model_name, hits, until
+from a6_channel_breaker where until > now() order by until desc;
+
+-- 规则是否被日变更上限卡住（默认 500）
+select id, model_name, last_run_status, left(last_run_message, 60)
+from a6_pool_rule order by id;
+```
+
+### H.4 判据：`noop` 有两种
+
+- `pool already matches the rule` = 真的健康
+- `no write; pending removal confirmation` 长期不变 + `a6_pool_member` 为 0 行 = **本地成员表空**
+  （非紧急移除永远确认不了，池子只能加不能减），见
+  [A6 池切换 RCA](./2026-12-03-a6pool-cloud2-takeover.md)
