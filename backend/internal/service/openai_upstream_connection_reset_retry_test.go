@@ -335,3 +335,52 @@ func TestOpenAIStreamReadErrorMarksConnectionResetOnlyBeforeOutput(t *testing.T)
 		})
 	}
 }
+
+// 早发帧（doUpstreamWithEarlyPing）与 #8933 重置重试必须共存：
+// 早发帧写出的 ": keepalive" 只是注释帧，不能被当成「已向客户端输出」，
+// 否则上游在响应头到达前被 CDN 重置时，本 fork 会永远放弃同账号重放，
+// 静默吞掉上游的重置重试能力。
+func TestOpenAIForwardRetriesConnectionResetAfterEarlyPingKeepalive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	slowReset := &earlyPingSlowResetUpstream{
+		delay:    1200 * time.Millisecond,
+		resetErr: syscall.ECONNRESET,
+		good:     openAIResetRetryStreamResponse("rid-retry-after-ping", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+	}
+	c, rec, body, svc := newOpenAIResetRetryForward(t, slowReset, nil)
+	svc.cfg = &config.Config{
+		Gateway: config.GatewayConfig{StreamEarlyPingSeconds: 1, MaxLineSize: defaultMaxLineSize},
+	}
+
+	result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 2, slowReset.attempts, "早发帧之后仍必须同账号重放一次")
+	require.Equal(t, 5, result.Usage.InputTokens)
+	// 客户端看到的是「200 + 注释帧」再接正常事件流，SSE 语义上合法。
+	require.Equal(t, ": keepalive\n\n", strings.SplitN(rec.Body.String(), "event:", 2)[0])
+	require.Contains(t, rec.Body.String(), "response.completed")
+}
+
+// earlyPingSlowResetUpstream 第一次尝试先超过早发帧阈值再返回连接重置，
+// 第二次尝试返回完整事件流。
+type earlyPingSlowResetUpstream struct {
+	delay    time.Duration
+	resetErr error
+	good     *http.Response
+	attempts int
+}
+
+func (u *earlyPingSlowResetUpstream) Do(*http.Request, string, int64, int) (*http.Response, error) {
+	u.attempts++
+	if u.attempts == 1 {
+		time.Sleep(u.delay)
+		return nil, u.resetErr
+	}
+	return u.good, nil
+}
+
+func (u *earlyPingSlowResetUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
