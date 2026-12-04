@@ -400,6 +400,60 @@ func (st *Store) ListLogSyncStatuses(ctx context.Context) ([]UpstreamLogSyncStat
 	return out, rows.Err()
 }
 
+// SyncStreamAbortBreakers 用最近窗口内的流中断请求更新熔断状态。
+//
+// 计数口径是「窗口内不同 request_id 数」，每次同步取窗口计数快照（GREATEST 合并），
+// 所以同一批失败被重复扫描不会把 hits 累加爆掉；窗口里还在重复命中就会持续续期。
+func (st *Store) SyncStreamAbortBreakers(ctx context.Context, accountID int64, model string, window, minTTL, maxTTL time.Duration) error {
+	if accountID <= 0 || strings.TrimSpace(model) == "" {
+		return nil
+	}
+	_, err := st.db.ExecContext(ctx, `
+		WITH aborts AS (
+			SELECT e.channel_id, COUNT(DISTINCT e.request_id) hits
+			FROM a6_upstream_log_attempt e
+			WHERE e.account_id=$1 AND e.model_name=$2 AND e.request_id<>''
+			  AND e.created_at >= NOW()-make_interval(secs=>$3)
+			  AND EXISTS (
+				SELECT 1 FROM ops_error_logs o
+				WHERE o.created_at >= NOW()-make_interval(secs=>$3)-interval '1 hour'
+				  AND o.upstream_errors::text LIKE '%smart_route_stream_commit_failure%'
+				  AND substring(o.upstream_error_message from 'request_id: ([^ ]+)') = e.request_id
+			  )
+			GROUP BY e.channel_id
+		)
+		INSERT INTO a6_channel_breaker(account_id,channel_id,model_name,until,hits,last_reason)
+		SELECT $1, channel_id, $2,
+		       NOW() + make_interval(secs => CASE WHEN hits >= 2 THEN $5::double precision ELSE $4::double precision END),
+		       hits, 'stream_abort'
+		FROM aborts
+		ON CONFLICT (account_id, channel_id, model_name) DO UPDATE
+		SET until = GREATEST(a6_channel_breaker.until, EXCLUDED.until),
+		    hits = GREATEST(a6_channel_breaker.hits, EXCLUDED.hits),
+		    last_reason = EXCLUDED.last_reason,
+		    updated_at = NOW()`,
+		accountID, model, window.Seconds(), minTTL.Seconds(), maxTTL.Seconds())
+	return err
+}
+
+// ActiveBreakerChannelIDs 返回当前仍在熔断期内的渠道。
+func (st *Store) ActiveBreakerChannelIDs(ctx context.Context, accountID int64, model string) (map[int64]struct{}, error) {
+	rows, err := st.db.QueryContext(ctx, `SELECT channel_id FROM a6_channel_breaker WHERE account_id=$1 AND model_name=$2 AND until > NOW()`, accountID, model)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 // EnabledBlacklistChannelIDs 返回该账户+模型下启用的人工黑名单渠道。
 // 入池时必须在评分前剔除，否则黑名单只是记录、不影响选路。
 func (st *Store) EnabledBlacklistChannelIDs(ctx context.Context, accountID int64, model string) (map[int64]struct{}, error) {

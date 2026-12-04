@@ -56,12 +56,14 @@ type Result struct {
 	Deferred []PlanItem `json:"deferred"` // 因单轮幅度/空池保护被推迟的变更
 	Caps     Caps       `json:"caps"`
 	// Blacklisted 是本轮被人工黑名单剔除的候选数（账户+渠道+模型）。
-	Blacklisted int       `json:"blacklisted"`
-	Warnings    []string  `json:"warnings"`
-	StartedAt   time.Time `json:"started_at"`
-	DurationMS  int       `json:"duration_ms"`
-	RequestID   string    `json:"request_id"`
-	SnapshotAt  time.Time `json:"snapshot_at"`
+	Blacklisted int `json:"blacklisted"`
+	// BreakerActive 是本轮因熔断被降到最低优先级的渠道数。
+	BreakerActive int       `json:"breaker_active"`
+	Warnings      []string  `json:"warnings"`
+	StartedAt     time.Time `json:"started_at"`
+	DurationMS    int       `json:"duration_ms"`
+	RequestID     string    `json:"request_id"`
+	SnapshotAt    time.Time `json:"snapshot_at"`
 
 	runID string
 }
@@ -194,6 +196,18 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 		res.Message = "all candidates are blacklisted"
 		return res, nil
 	}
+	// 熔断：先按最近的流中断更新状态（dry-run 不写），再取仍然生效的渠道。
+	if !r.opts.DryRun {
+		if err := r.store.SyncStreamAbortBreakers(ctx, rule.AccountID, rule.ModelName, breakerWindow, breakerShortTTL, breakerLongTTL); err != nil {
+			res.Warnings = append(res.Warnings, "sync breaker: "+err.Error())
+		}
+	}
+	breakers, err := r.store.ActiveBreakerChannelIDs(ctx, rule.AccountID, rule.ModelName)
+	if err != nil {
+		res.Status = "error"
+		res.Message = "load breaker: " + err.Error()
+		return res, err
+	}
 	// 平台指标陈旧时不写（读了也没意义，等下一轮）
 	if snapAt := r.client.LastSnapshotAt(); !snapAt.IsZero() {
 		res.SnapshotAt = snapAt
@@ -275,6 +289,11 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 	}
 	// 成员不变，但池子的"管理配置"还没被接管（自动池仍开 / 排序策略不对 / 兜底还开 /
 	// 优先级有并列 / 残留 min-max ratio）：强制写一次纳管配置。
+	// 熔断命中：把渠道排到队尾（最低优先级），不影响成员集合。
+	if moved := applyBreakerPriority(&plan, breakers); moved > 0 {
+		res.BreakerActive = moved
+		res.Warnings = append(res.Warnings, fmt.Sprintf("breaker:%d", moved))
+	}
 	if len(plan.Add) == 0 && len(plan.Remove) == 0 && pool != nil && needsEnforcement(pool) {
 		if r.opts.DryRun {
 			res.Status = "dry_run"
@@ -307,6 +326,29 @@ func (r *Runner) Run(ctx context.Context, rule *Rule) (*Result, error) {
 		// 否则连续两轮确认永远走不到第二格。
 		if len(plan.ConfirmRemove) > 0 {
 			res.Message = "no write; pending removal confirmation"
+		}
+		// 成员不变但优先级需要改（熔断生效或到期）：写一次池配置。
+		if pool != nil && prioritiesDrifted(pool, plan) {
+			if r.opts.DryRun {
+				res.Status = "dry_run"
+				res.Message = "would rewrite channel priorities"
+				return res, nil
+			}
+			if err := r.replacePool(ctx, rule, pool, plan, res); err != nil {
+				res.Status = "error"
+				res.Message = err.Error()
+				return res, err
+			}
+			if err := r.store.LogDecision(ctx, Decision{
+				RunID: res.RunID(), RuleID: rule.ID, AccountID: rule.AccountID,
+				SubscriptionID: pool.ID, Action: ActionEnforce, Reason: "priority_drift",
+				VersionBefore: res.Version, VersionAfter: res.NewVersion, RequestID: res.RequestID,
+			}); err != nil {
+				res.Warnings = append(res.Warnings, "log enforce: "+err.Error())
+			}
+			res.Status = "ok"
+			res.Message = "channel priorities rewritten"
+			return res, nil
 		}
 		// 本轮没有写远端：只推进防抖计数，不动本地优先级（远端才是真相）
 		if !r.opts.DryRun {
@@ -616,6 +658,62 @@ func hasDuplicatePriorities(pool *Pool) bool {
 			return true
 		}
 		seen[*ch.UserPriority] = struct{}{}
+	}
+	return false
+}
+
+const (
+	// breakerWindow 统计流中断的滑动窗口。
+	breakerWindow = 30 * time.Minute
+	// breakerShortTTL / breakerLongTTL：首次命中与窗口内重复命中的熔断时长。
+	breakerShortTTL = 2 * time.Hour
+	breakerLongTTL  = 6 * time.Hour
+)
+
+// applyBreakerPriority 把熔断中的渠道稳定地排到 final 队尾，
+// 从而在 Priorities() 里拿到最低优先级（不改变池成员集合）。
+func applyBreakerPriority(plan *Plan, breakers map[int64]struct{}) int {
+	if plan == nil || len(breakers) == 0 || len(plan.Final) == 0 {
+		return 0
+	}
+	normal := make([]Candidate, 0, len(plan.Final))
+	hot := make([]Candidate, 0, len(breakers))
+	for _, c := range plan.Final {
+		if _, ok := breakers[c.Channel.ChannelID]; ok {
+			hot = append(hot, c)
+			continue
+		}
+		normal = append(normal, c)
+	}
+	if len(hot) == 0 {
+		return 0
+	}
+	plan.Final = append(normal, hot...)
+	priority := Priorities(len(plan.Final))
+	plan.Priority = make(map[int64]int, len(plan.Final))
+	for i, c := range plan.Final {
+		plan.Priority[c.Channel.ChannelID] = priority[i]
+	}
+	return len(hot)
+}
+
+// prioritiesDrifted 判断期望优先级与远端池是否一致（熔断生效/到期时靠它触发一次写回）。
+func prioritiesDrifted(pool *Pool, plan Plan) bool {
+	if pool == nil {
+		return false
+	}
+	for _, ch := range pool.ActiveChannels() {
+		want, ok := plan.Priority[ch.ChannelID]
+		if !ok {
+			continue
+		}
+		got := 0
+		if ch.UserPriority != nil {
+			got = *ch.UserPriority
+		}
+		if got != want {
+			return true
+		}
 	}
 	return false
 }

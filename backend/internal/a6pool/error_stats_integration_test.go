@@ -32,9 +32,9 @@ func TestChannelStatsPostgresDeduplication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err = db.ExecContext(ctx, `CREATE TABLE accounts(id bigint PRIMARY KEY,credentials jsonb);
- CREATE TABLE usage_logs(account_id bigint,upstream_request_id text);
- CREATE TABLE ops_error_logs(created_at timestamptz,upstream_error_message text,upstream_errors jsonb);
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS accounts(id bigint PRIMARY KEY,credentials jsonb);
+ CREATE TABLE IF NOT EXISTS usage_logs(account_id bigint,upstream_request_id text);
+ CREATE TABLE IF NOT EXISTS ops_error_logs(created_at timestamptz,upstream_error_message text,upstream_errors jsonb);
  INSERT INTO accounts VALUES(1,'{"base_url":"https://a6.test/"}'),(2,'{"base_url":"https://other.test"}');
  INSERT INTO usage_logs VALUES(1,'ok'),(2,'limited');
  INSERT INTO ops_error_logs(created_at,upstream_errors) VALUES(NOW(),'[{"account_id":1,"upstream_request_id":"bad"},{"account_id":1,"upstream_request_id":"bad"}]'),(NOW(),'null');`)

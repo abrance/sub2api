@@ -276,7 +276,7 @@ func (r a6RuleRequest) toRule() *a6pool.Rule {
 		IntervalMinutes:  5,
 		Spec:             def,
 		MaxChangeRatio:   0.30,
-		DailyChangeLimit: 200,
+		DailyChangeLimit: 500,
 		MinPoolSize:      1,
 	}
 	if r.Enabled != nil {
