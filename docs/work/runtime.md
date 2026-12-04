@@ -109,6 +109,36 @@ inbound_endpoint | upstream_endpoint | stream | first_token_ms
 **结论：HTTP 版 Responses（流式 + 非流式）可用；WS 版三重不可用**（CDN 15s 硬断 +
 账号开关全 off + 上游大概率无 WS 端点），详见 [cdn-nginx.md §四](./cdn-nginx.md)。
 
+## 三之二、协议支持矩阵（现状总览）
+
+一句话：**支持 OpenAI Responses（HTTP），不支持 Responses WebSocket；全程 HTTP/1.1。**
+
+### 能力矩阵
+
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| `POST /v1/responses` 流式（SSE） | ✅ | 实测 11 事件含 `response.completed` |
+| `POST /v1/responses` 非流式 | ✅ | 实测 TTFB 17.94s / 5617 字节 |
+| `/v1/chat/completions` → 上游 `/v1/responses`（协议转换） | ✅ | 近两周 1665 次 |
+| `/v1/responses` → 上游 `/v1/chat/completions`（降级） | ✅ | 8 次（`force_chat_completions` 账号） |
+| `GET /v1/responses` **WebSocket** | ❌ | CDN 15s 空闲硬断 + 账号开关全 off + 上游大概率无端点，见 [cdn-nginx.md §四](./cdn-nginx.md) |
+| `POST /v1/responses/compact`、`/input_tokens` | ✅ 路由存在 | 子路径有安全白名单，未实测 |
+| `GET /v1/models`（Codex 客户端清单） | ✅ | 实测 `Cache Miss`，不缓存 |
+
+### HTTP 版本（三段全部 1.1，实测 2026-12-04）
+
+| 链路 | 版本 | 依据 |
+|---|---|---|
+| 客户端 → CDN | **1.1** | `curl --http2` 强制仍协商到 `1.1`，CDN 未宣告 h2 ALPN |
+| CDN → nginx | **1.1** | nginx `listen 443 ssl` 无 `http2` 参数 |
+| nginx → sub2api | **1.1** | `proxy_http_version 1.1` |
+
+**SSE 不需要 h2**，1.1 的 chunked 足够，实测长流正常。h2 只对「多路复用减少连接数」有意义，
+当前不是瓶颈。
+
+WS 需要 `proxy_http_version 1.1` + `Upgrade`/`Connection` 头，nginx 侧已配好且能回 101；
+卡点在 CDN 那一跳，不在版本。
+
 ## 四、已知问题
 
 ### P1 — 早发帧 + 非换号 4xx 会吞掉上游错误信息
