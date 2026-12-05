@@ -1,15 +1,20 @@
 name: Sync upstream
 
-# 把 Wei-Shaw/sub2api:main 定期合进 abrance/dev。
-# 冲突时不合，改为开 PR 让人工处理；干净时直接 push。
+# 为什么不用 schedule（踩过的坑）：
+# GitHub 的 `schedule` / `workflow_dispatch` / `repository_dispatch` **只读默认分支上的
+# workflow 文件**。本仓库默认分支是 `main`，而 `main` 必须保持为上游的纯净镜像
+# （一旦在 main 上加文件就会与上游分叉，GitHub「Sync fork」就无法 fast-forward）。
+# 所以本文件只能放在 `abrance/dev`，而能读到它的触发器只有 `push`。
+#
+# 手动同步 = 推一个空提交：
+#   git commit --allow-empty -m "chore: sync upstream" && git push
+# 跳过本次同步 = 提交信息里带 [skip-upstream-sync]
 on:
-  schedule:
-    - cron: '0 20 * * *'
-  workflow_dispatch:
+  push:
+    branches: [abrance/dev]
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: sync-upstream
@@ -17,6 +22,7 @@ concurrency:
 
 jobs:
   sync:
+    if: ${{ !contains(github.event.head_commit.message || '', '[skip-upstream-sync]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,25 +30,43 @@ jobs:
         with:
           ref: abrance/dev
           fetch-depth: 0
+
       - name: Merge upstream main
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/Wei-Shaw/sub2api.git
           git fetch --no-tags upstream main
-          if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "已是最新，无需同步"
+
+          target=upstream/main
+          if git merge-base --is-ancestor "$target" HEAD; then
+            echo "已是最新，无需同步" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          behind=$(git rev-list --count HEAD..upstream/main)
-          if git merge --no-edit upstream/main; then
+
+          behind=$(git rev-list --count HEAD.."$target")
+          echo "上游领先 $behind 个提交" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # 合并成功：直接推。GITHUB_TOKEN 推送不会触发后续 workflow，所以不会自激。
+          if git merge --no-edit "$target"; then
             git push origin HEAD:abrance/dev
-            echo "已合并 $behind 个上游提交" >> "$GITHUB_STEP_SUMMARY"
+            echo "✅ 已合并 $behind 个上游提交（$(git rev-parse --short HEAD)）" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "::error::合并冲突，需人工处理"
-          git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+
+          # 冲突：不推送，把冲突文件和本地解决步骤写进 summary，然后失败。
+          echo "::error::上游合并冲突，需人工处理"
+          {
+            echo "### ❌ 合并冲突（未推送）"
+            echo ""
+            echo '```'
+            git diff --name-only --diff-filter=U
+            echo '```'
+            echo ""
+            echo "本地解决："
+            echo '```bash'
+            echo "git fetch upstream main && git merge upstream/main"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 1

@@ -21,10 +21,16 @@ git tag opt-v0.2.28-8 → push → CI 构建 GHCR 镜像 → 改 cops 的 .env �
 - **不能重发同名 tag**：cloud2 的 compose 是 `pull_policy: missing`，重推同名 tag 后
   本地已有同名镜像，不会重新拉，等于没升级。要么换序号，要么先删本地镜像。
 
-## 三、CI（唯一工作流）
+## 三、CI（两个工作流）
 
-`.github/workflows/release.yml` 是仓库里**唯一**的 CI，只在 tag push 或手动触发时运行。
-普通 push / PR 不跑任何 workflow。
+| 工作流 | 触发 | 作用 |
+|---|---|---|
+| `release.yml` | tag `v*` / `opt-v*` | 构建并推 GHCR 镜像 |
+| `sync-upstream.yml` | push 到 `abrance/dev` | 合并 `upstream/main` 进 `abrance/dev` |
+
+### 3.1 release.yml
+
+只在 tag push 时运行。普通 push / PR 不跑任何 workflow。
 
 ```
 prepare          解析 tag → version + sha + 矩阵（固定 linux/amd64）
@@ -45,6 +51,31 @@ image            校验归档 → 抽二进制造 Docker 上下文 → buildx �
 
 因为不回写 VERSION，`release_matrix.py plan` 会因「VERSION 与 tag 不符」报错，
 所以 `prepare` 里固定带了 `--allow-version-mismatch`。
+
+### 3.2 sync-upstream.yml（为什么不是定时任务）
+
+**GitHub 的 `schedule` / `workflow_dispatch` / `repository_dispatch` 只读默认分支上的
+workflow 文件。** 本仓库默认分支是 `main`，而 `main` 必须保持上游纯净镜像
+（在 main 上加任何文件都会让「Sync fork」无法 fast-forward）。
+所以这个工作流只能放在 `abrance/dev`，能用它的触发器只有 `push`。
+
+行为：
+
+- 每次 push 到 `abrance/dev` → 检查 `upstream/main` 是否有新提交
+- 有新提交且**能干净合并** → 自动 merge 并 push（提交者是 `github-actions[bot]`）
+- 有冲突 → **不推送**，job 失败，冲突文件列在 run summary 里
+- 不产生自激循环：`GITHUB_TOKEN` 推送的提交不会触发后续 workflow
+
+手动同步：推一个空提交
+
+```bash
+git commit --allow-empty -m "chore: sync upstream" && git push
+```
+
+跳过某次同步：提交信息里带 `[skip-upstream-sync]`
+
+> 历史坑：早期版本用了 `schedule`，结果**一次都没跑过**（`gh run list --workflow
+> sync-upstream.yml` 返回 404，因为它不在默认分支上）。
 
 ### 手动 dry run（不推送）
 
