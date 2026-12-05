@@ -7,6 +7,7 @@
 | 文档 | 内容 |
 |---|---|
 | [topology.md](./topology.md) | 生产拓扑、域名、端口、数据目录、当前版本 |
+| [branches.md](./branches.md) | 分支模型：main 必须是上游纯净镜像，以及由此推出的触发器限制 |
 | [cdn-nginx.md](./cdn-nginx.md) | 腾讯云 CDN 缓存规则 + 回源/WS 参数 + nginx 站点配置全文 |
 | [release.md](./release.md) | tag 约定 → CI → GHCR → cops 部署全流程 |
 | [runtime.md](./runtime.md) | 运行时环境变量、分组/账号现状、已知问题 |
