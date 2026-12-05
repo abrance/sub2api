@@ -72,7 +72,7 @@ workflow 文件。** 本仓库默认分支是 `main`，而 `main` 必须保持�
 git commit --allow-empty -m "chore: sync upstream" && git push
 ```
 
-跳过某次同步：提交信息里带 `[skip-upstream-sync]`
+跳过某次同步：提交**首行**以 `[skip-sync-upstream]` 开头（只匹配首行，正文提到不会误触发）
 
 > 历史坑：早期版本用了 `schedule`，结果**一次都没跑过**（`gh run list --workflow
 > sync-upstream.yml` 返回 404，因为它不在默认分支上）。

@@ -8,7 +8,8 @@ name: Sync upstream
 #
 # 手动同步 = 推一个空提交：
 #   git commit --allow-empty -m "chore: sync upstream" && git push
-# 跳过本次同步 = 提交信息里带 [skip-upstream-sync]
+# 跳过本次同步 = 提交首行以 [skip-sync-upstream] 开头
+#   （只匹配首行，避免正文里提到这个 token 就误跳过——踩过）
 on:
   push:
     branches: [abrance/dev]
@@ -22,7 +23,7 @@ concurrency:
 
 jobs:
   sync:
-    if: ${{ !contains(github.event.head_commit.message || '', '[skip-upstream-sync]') }}
+    if: ${{ !startsWith(github.event.head_commit.message, '[skip-sync-upstream]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
