@@ -12,6 +12,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -524,26 +525,34 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 		return
 	}
 
-	oldBalance := resolveOldBalance(p, result)
+	oldBalance, newBalance := resolveBalanceTransition(p, result)
 	slog.Debug("notifyBalanceLow: calling CheckBalanceAfterDeduction",
 		"user_id", p.User.ID,
 		"old_balance", oldBalance,
+		"new_balance", newBalance,
 		"cost", p.Cost.ActualCost,
 		"notify_enabled", p.User.BalanceNotifyEnabled,
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(ctx, p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
 }
 
-// resolveOldBalance returns the pre-deduction balance.
-// Prefers the DB transaction result (newBalance + cost) over snapshot.
-func resolveOldBalance(p *postUsageBillingParams, result *UsageBillingApplyResult) float64 {
+// resolveBalanceTransition returns the balance before and after this deduction.
+// With the DB transaction result, the new balance is the committed value and the
+// old balance adds back the same 8-decimal quantized amount the transaction
+// deducted (UsageBillingCommand.Normalize), in decimal, so old - new equals the
+// real deduction. Re-deriving either side from the unquantized float cost can
+// put a balance that actually crossed the threshold on the wrong side of it.
+func resolveBalanceTransition(p *postUsageBillingParams, result *UsageBillingApplyResult) (oldBalance, newBalance float64) {
 	if result != nil && result.NewBalance != nil {
-		return *result.NewBalance + p.Cost.ActualCost
+		newBalance = *result.NewBalance
+		deducted := decimal.NewFromFloat(QuantizeUsageBillingAmount(p.Cost.ActualCost))
+		oldBalance, _ = decimal.NewFromFloat(newBalance).Add(deducted).Round(UsageBillingMonetaryScale).Float64()
+		return oldBalance, newBalance
 	}
 	// Legacy fallback: snapshot balance from request context
-	return p.User.Balance
+	return p.User.Balance, p.User.Balance - p.Cost.ActualCost
 }
 
 // notifyAccountQuota sends account quota threshold notification after increment.
@@ -595,6 +604,10 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 		return context.Background(), func() {}
 	}
 	if !stream {
+		// 非流式默认随客户端取消；入口显式开启后台等待时改为解绑，并用其专属上限。
+		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
+			return pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), func() {}
+		}
 		return ctx, func() {}
 	}
 	return pkghttputil.DetachUpstreamContext(ctx), func() {}
@@ -987,11 +1000,12 @@ func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *AP
 	billingModel = s.billableModelWithFallback(ctx, apiKey, billingModel, result.UpstreamModel, result.Model)
 	if hostedModels {
 		// 与 OpenAI 链 filterCNProviderBillingModelCandidates 一致：claude-* 名不会被
-		// 托管上游真正服务，未显式定价时不得按 Claude 价计费；候选全部落空则走零成本告警。
+		// 托管上游真正服务，未显式配置分组/渠道单价（含带单价的 "*" 卡，排除纯倍率卡）时
+		// 不得落入全局 Claude 价卡；候选全部落空则走零成本告警。
 		billingModel = firstUsageBillingModel(dropUnpricedClaudeBillingCandidates(
 			usageBillingModelCandidates(billingModel, concreteBillingModel),
 			func(model string) bool {
-				return compositeAliasHasExplicitChannelPrice(s.resolveChannelPricing(ctx, model, apiKey), model)
+				return hasExplicitChannelOrGroupRate(s.resolveChannelPricing(ctx, model, apiKey))
 			},
 		))
 	}
@@ -1170,17 +1184,24 @@ func channelModelPricingHasExplicitRate(chPricing *ChannelModelPricing) bool {
 	return false
 }
 
+// hasExplicitChannelOrGroupRate 判断解析到的定价是否来自显式填写了单价（含按次价与区间单价、
+// 排除纯倍率卡）的分组或渠道定价卡。用于托管模型上游对 claude-* 的门禁：只要分组/渠道显式给了
+// 单价（包括带单价的 "*" 统一计价卡），计费就走该卡而不会落入全局 Claude 目录价。
+func hasExplicitChannelOrGroupRate(resolved *ResolvedPricing) bool {
+	if resolved == nil || (resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel) {
+		return false
+	}
+	return channelModelPricingHasExplicitRate(resolved.channelPricing)
+}
+
 // compositeAliasHasExplicitChannelPrice 判断公开别名是否具备针对该模型显式配置的渠道/分组定价
 // （排除裸 "*" 全局通配卡片与无单价的纯倍率卡片，避免 "*" 卡片把别名误留作计费模型）。
 // 与 lookupChannelPricingNormalized 对齐：同时支持字面名、Codex 归一化名与剥 ":tag" 名。
 func compositeAliasHasExplicitChannelPrice(resolved *ResolvedPricing, model string) bool {
-	if resolved == nil || (resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel) {
+	if !hasExplicitChannelOrGroupRate(resolved) {
 		return false
 	}
 	chPricing := resolved.channelPricing
-	if !channelModelPricingHasExplicitRate(chPricing) {
-		return false
-	}
 	targets := make([]string, 0, 3)
 	appendTarget := func(name string) {
 		normalized := normalizeChannelPricingModelName(name)

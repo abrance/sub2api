@@ -257,6 +257,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 获取订阅信息（可能为nil）- 提前获取用于后续检查
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
+	// 非流式：客户端断开后继续等上游跑完并计费，期间保持并发名额（见 prepareNonStreamDisconnectDrain）
+	slotCtx, nonStreamDrain, cleanupNonStreamDrain := h.prepareNonStreamDisconnectDrain(c, reqLog, reqStream)
+	defer cleanupNonStreamDrain()
+
 	// 1. 首先获取用户并发槽位
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted)
 	if err != nil {
@@ -265,7 +269,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	// 在请求结束或 Context 取消时确保释放槽位，避免客户端断开造成泄漏
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -350,6 +354,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	if platform == service.PlatformGemini {
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 
 		// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
 		// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
@@ -607,7 +612,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 			// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-			forceCacheBilling := fs.ForceCacheBilling
+			forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
@@ -664,10 +669,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		// 与 OpenAI handler 的 allowOpenAICompatibleMessagesDispatch 同语义：openai 账号承接
 		// /v1/messages 受分组开关控制（grok / 多协议供应商豁免），关闭时整平台屏蔽 openai。
 		poolDenials.deny(service.PlatformOpenAI)
-		if _, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials); !ok {
+		maskedCtx, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
+		if !ok {
 			h.errorResponse(c, http.StatusForbidden, "permission_error", "This group does not allow /v1/messages dispatch")
 			return
 		}
+		c.Request = c.Request.WithContext(maskedCtx)
 	}
 
 	// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
@@ -696,9 +703,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 		var lastPolicyFailure compositePoolAttemptPolicyFailure
 		retryWithFallback := false
 		schedAPIKey := currentAPIKey
+		schedChannelMapping := channelMapping
+		schedReqModel := reqModel
 
 		for {
 			attemptParsedReq, err := parsedReq.CloneForBody(body)
@@ -723,7 +733,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					selectCtx = maskedCtx
 				}
 			}
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -776,9 +786,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
 			}
+			prevQuotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 			var switchedGroup bool
-			schedAPIKey, _, channelMapping, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
-				c, currentAPIKey, schedAPIKey, c.Request.Context(), channelMapping, reqModel, isPoolRequest, poolDenials, selection)
+			var nextCtx context.Context
+			schedAPIKey, nextCtx, schedChannelMapping, schedReqModel, isPoolRequest, poolDenials, switchedGroup = h.syncSelectionEffectiveGroup(
+				c, currentAPIKey, schedAPIKey, c.Request.Context(), schedChannelMapping, reqModel, schedReqModel, isPoolRequest, poolDenials, selection)
 			if switchedGroup && compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey) {
 				bindOpenAIReasoningEffortPolicyForMessagesRequest(c, schedAPIKey, body)
 				if !schedAPIKey.Group.AllowMessagesDispatch {
@@ -790,6 +802,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					if isPoolRequest {
 						poolDenials.deny(service.PlatformOpenAI)
+					}
+				}
+			}
+			if switchedGroup && !isPoolRequest {
+				if nextQuotaPlatform := service.QuotaPlatform(nextCtx, currentAPIKey); nextQuotaPlatform != "" && nextQuotaPlatform != prevQuotaPlatform {
+					if quotaErr := compositePoolAttemptQuotaError(h.billingCacheService, nextCtx, currentAPIKey, currentSubscription, nextQuotaPlatform); quotaErr != nil {
+						releaseCompositePoolSelection(selection)
+						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+						respondCompositePoolAttemptPolicyFailure(c, compositePoolAttemptPolicyFailure{QuotaErr: quotaErr}, func(cc *gin.Context, status int, code, message string) {
+							h.handleStreamingAwareError(cc, status, code, message, streamStarted)
+						})
+						return
 					}
 				}
 			}
@@ -811,11 +835,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 放在槽位获取前：deny 不占并发槽。generic 循环无 previous_response_id，
 			// 无 pinned 分支；deny 记入 poolDenials 后按 masked 候选池整平台重选，
 			// 候选全部被业务限制时按原语义终止，不误报 model unsupported。
-			attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: channelMapping}
+			attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: schedChannelMapping}
 			isPoolAttempt := false
 			if isPoolRequest && compositePoolAttemptPolicyApplies(c, schedAPIKey) {
-				attemptPolicy = evaluateCompositePoolAttemptPolicy(
-					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, schedAPIKey, currentSubscription, account, reqModel, false)
+				attemptPolicy = evaluateCompositePoolAttemptPolicyForBillingGroup(
+					c.Request.Context(), h.billingCacheService, h.openAIGatewayService, currentAPIKey, schedAPIKey, currentSubscription, account, reqModel, false)
 				isPoolAttempt = true
 				if isPoolRequest && !schedAPIKey.Group.AllowMessagesDispatch && account.Platform == service.PlatformOpenAI {
 					attemptPolicy.Failure.MessagesDispatchForbidden = true
@@ -961,7 +985,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+			accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()
@@ -1010,7 +1034,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 
 			// 用 wrapReleaseOnDone 确保 context 取消时自动释放（仅 serialize 模式有 queueRelease）
-			queueRelease = wrapReleaseOnDone(c.Request.Context(), queueRelease)
+			queueRelease = wrapReleaseOnDone(slotCtx, queueRelease)
 			// 注入回调到 ParsedRequest：使用外层 wrapper 以便提前清理 AfterFunc
 			attemptParsedReq.OnUpstreamAccepted = queueRelease
 			// ===== 用户消息串行队列 END =====
@@ -1018,10 +1042,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 渠道模型映射只作用于本次账号尝试，避免 failover 后污染原始 ParsedRequest。
 			// 池请求按选中平台的渠道映射（attempt 策略产出，platform-scoped）派生，
 			// 不用 composite 作用域的请求级映射（无 resolved 平台时跨平台行匹配不可靠）。
-			attemptChannelMapping := channelMapping
+			attemptChannelMapping := schedChannelMapping
 			if isPoolAttempt {
 				attemptChannelMapping = attemptPolicy.Mapping
 			}
+			billingChannelMapping := resolveBillingChannelMappingForAttempt(currentAPIKey, schedAPIKey, channelMapping, attemptChannelMapping)
 			if attemptChannelMapping.Mapped {
 				attemptParsedReq.Model = attemptChannelMapping.MappedModel
 				if err := attemptParsedReq.ReplaceBody(h.gatewayService.ReplaceModelInBody(attemptParsedReq.Body.Bytes(), attemptChannelMapping.MappedModel)); err != nil {
@@ -1046,7 +1071,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if fs.ForceCacheBillingFor(account.ID) {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			// 池请求的 attempt 局部 ctx 携带选中平台（不写回 c.Request）：forward 内的
@@ -1092,6 +1117,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
+			nonStreamDrain.noteForward(account, result, err)
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
 			if queueRelease != nil {
@@ -1104,12 +1130,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				accountReleaseFunc()
 			}
 			if delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil, attemptBody, clientRequestedUsageFields(c, attemptChannelMapping, reqModel, ""))
+				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 			// 错误路径共用：后者若不入账，上游已计量的请求会完全漏记漏计费（#5148）。
 			submitForwardUsage := func(result *service.ForwardResult) {
+				logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 				if delegatedResult != nil {
 					quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 					if isPoolAttempt {
@@ -1123,7 +1150,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						QuotaPlatform:      quotaPlatform,
 						PricingAt:          pricingAt,
 						RequestPayloadHash: service.HashUsageRequestPayload(attemptBody),
-						ChannelUsageFields: clientRequestedUsageFields(c, attemptChannelMapping, reqModel, delegatedResult.UpstreamModel),
+						ChannelUsageFields: clientRequestedUsageFields(c, billingChannelMapping, reqModel, delegatedResult.UpstreamModel),
 						LogComponent:       "handler.gateway.messages",
 					})
 					return
@@ -1151,7 +1178,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 				// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				// 池请求按选中平台计量 user×platform 配额（attempt ctx 携带 resolved
 				// 平台）；非池保持准入语义不变。
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
@@ -1159,7 +1186,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
 				}
 				sessionID := service.ExtractClientSessionID(c)
-				channelUsageFields := clientRequestedUsageFields(c, attemptChannelMapping, reqModel, result.UpstreamModel)
+				channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,
