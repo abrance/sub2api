@@ -151,6 +151,12 @@ export interface A6PoolChannel {
   route_effective: boolean
   user_priority: number | null
   removed_at: number
+  ratio?: number
+  success_rate_bp?: number
+  ttft_ms?: number
+  cache_hit_rate_bps?: number
+  cache_hit_state?: string
+  sample_count?: number
 }
 
 export interface A6PoolAutoChannel {
@@ -162,6 +168,11 @@ export interface A6PoolAutoChannel {
   ratio_status?: string
   cache_hit_rate_bps?: number
   remain_quota?: number
+  ratio?: number
+  success_rate_bp?: number
+  ttft_ms?: number
+  cache_hit_state?: string
+  sample_count?: number
 }
 
 export interface A6Pool {

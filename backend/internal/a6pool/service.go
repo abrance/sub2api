@@ -264,6 +264,76 @@ func (s *Service) Rollback(ctx context.Context, ruleID, snapshotID int64) (*Resu
 	}, nil
 }
 
+// FillPoolChannelMetrics 用广场搜索结果为路由池里的渠道补齐展示指标
+// （倍率、成功率、首字延迟、缓存命中率）。纯展示用途，失败时保持原样不报错。
+//
+// 同一 (token, model) 只搜一次；自动池与手动池共用同一份映射。
+func (s *Service) FillPoolChannelMetrics(ctx context.Context, client *Client, tokenID int64, pools []Pool) {
+	if client == nil || len(pools) == 0 {
+		return
+	}
+	models := make([]string, 0, len(pools))
+	seen := make(map[string]struct{}, len(pools))
+	for i := range pools {
+		model := pools[i].ModelName
+		if model == "" {
+			continue
+		}
+		if _, ok := seen[model]; ok {
+			continue
+		}
+		seen[model] = struct{}{}
+		models = append(models, model)
+	}
+	if len(models) == 0 {
+		return
+	}
+
+	byModel := make(map[string]map[int64]Channel, len(models))
+	for _, model := range models {
+		channels, err := client.SearchAll(ctx, SearchParams{Model: model, TokenID: tokenID})
+		if err != nil {
+			continue
+		}
+		index := make(map[int64]Channel, len(channels))
+		for _, ch := range channels {
+			if ch.ChannelID > 0 {
+				index[ch.ChannelID] = ch
+			}
+		}
+		byModel[model] = index
+	}
+
+	for i := range pools {
+		index := byModel[pools[i].ModelName]
+		if len(index) == 0 {
+			continue
+		}
+		for j := range pools[i].Channels {
+			ch := &pools[i].Channels[j]
+			if m, ok := index[ch.ChannelID]; ok {
+				ch.Ratio = math.Round(effectiveRatio(m)*1e6) / 1e6
+				ch.SuccessRateBp = m.RecentSuccessRate
+				ch.TTFTMs = m.P50TTFTMs
+				ch.CacheHitRateBps = m.CacheHitRate24h
+				ch.CacheHitState = m.CacheHitState
+				ch.SampleCount = m.SampleCount
+			}
+		}
+		for j := range pools[i].AutoChannels {
+			ch := &pools[i].AutoChannels[j]
+			if m, ok := index[ch.ChannelID]; ok {
+				ch.Ratio = math.Round(effectiveRatio(m)*1e6) / 1e6
+				ch.SuccessRateBp = m.RecentSuccessRate
+				ch.TTFTMs = m.P50TTFTMs
+				ch.CacheHitRateBps = m.CacheHitRate24h
+				ch.CacheHitState = m.CacheHitState
+				ch.SampleCount = m.SampleCount
+			}
+		}
+	}
+}
+
 // Preview 只计算不入库，用于 UI 试算。
 func (s *Service) Preview(ctx context.Context, ruleID int64) (*Result, error) {
 	return s.RunRule(ctx, ruleID, true)

@@ -161,6 +161,8 @@ func (h *A6PoolHandler) TokenPools(c *gin.Context) {
 		}(i)
 	}
 	wg.Wait()
+	// 用广场搜索结果补齐手动/自动渠道的展示指标；失败时不影响池内容展示。
+	h.service.FillPoolChannelMetrics(c.Request.Context(), client, tokenID, full)
 	response.Success(c, gin.H{"items": full, "total": total})
 }
 

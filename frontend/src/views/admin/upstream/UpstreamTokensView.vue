@@ -114,6 +114,10 @@
                   <tr>
                     <th class="py-1 text-left">{{ t('a6pool.channelId') }}</th>
                     <th class="py-1 text-left">{{ t('a6pool.channel') }}</th>
+                    <th class="py-1 text-right">{{ t('a6pool.ratio') }}</th>
+                    <th class="py-1 text-right">{{ t('a6pool.cacheHit') }}</th>
+                    <th class="py-1 text-right">{{ t('a6pool.ttft') }}</th>
+                    <th class="py-1 text-right">{{ t('a6pool.successRate') }}</th>
                     <th class="py-1 text-right">{{ t('a6pool.priority') }}</th>
                     <th class="py-1 text-left">state</th>
                     <th class="py-1 text-center">{{ t('a6pool.effective') }}</th>
@@ -124,6 +128,10 @@
                   <tr v-for="ch in activeChannels(pool)" :key="ch.channel_id">
                     <td class="py-1 font-mono">{{ ch.channel_id }}</td>
                     <td class="py-1">{{ ch.channel_name }}</td>
+                    <td class="py-1 text-right font-mono">{{ formatRatio(ch) }}</td>
+                    <td class="py-1 text-right">{{ formatCache(ch) }}</td>
+                    <td class="py-1 text-right">{{ formatTTFT(ch) }}</td>
+                    <td class="py-1 text-right">{{ formatSuccess(ch) }}</td>
                     <td class="py-1 text-right">{{ ch.user_priority ?? '—' }}</td>
                     <td class="py-1">{{ ch.state }}</td>
                     <td class="py-1 text-center">
@@ -143,7 +151,7 @@
                     </td>
                   </tr>
                   <tr v-if="!activeChannels(pool).length">
-                    <td colspan="6" class="py-2 text-center text-gray-500">{{ t('a6pool.noData') }}</td>
+                    <td colspan="10" class="py-2 text-center text-gray-500">{{ t('a6pool.noData') }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -162,7 +170,10 @@
                         <th class="py-1 text-left">{{ t('a6pool.channel') }}</th>
                         <th class="py-1 text-left">state</th>
                         <th class="py-1 text-left">{{ t('a6pool.ratioStatus') }}</th>
+                        <th class="py-1 text-right">{{ t('a6pool.ratio') }}</th>
                         <th class="py-1 text-right">{{ t('a6pool.cacheHit') }}</th>
+                        <th class="py-1 text-right">{{ t('a6pool.ttft') }}</th>
+                        <th class="py-1 text-right">{{ t('a6pool.successRate') }}</th>
                         <th class="py-1 text-right">{{ t('a6pool.remainQuota') }}</th>
                         <th class="py-1 text-center">{{ t('a6pool.pelican') }}</th>
                       </tr>
@@ -173,7 +184,10 @@
                         <td class="py-1">{{ ch.channel_name }}</td>
                         <td class="py-1 text-gray-500">{{ ch.state }}</td>
                         <td class="py-1 text-gray-500">{{ ch.ratio_status || '—' }}</td>
-                        <td class="py-1 text-right">{{ (ch.cache_hit_rate_bps || 0) / 100 }}%</td>
+                        <td class="py-1 text-right font-mono">{{ formatRatio(ch) }}</td>
+                        <td class="py-1 text-right">{{ formatCache(ch) }}</td>
+                        <td class="py-1 text-right">{{ formatTTFT(ch) }}</td>
+                        <td class="py-1 text-right">{{ formatSuccess(ch) }}</td>
                         <td class="py-1 text-right">{{ ch.remain_quota }}</td>
                         <td class="py-1 text-center">
                           <span
@@ -344,6 +358,34 @@ function activeChannels(pool: A6Pool) {
 
 function autoChannels(pool: A6Pool) {
   return pool.auto_channels ?? []
+}
+
+type PoolMetricSource = {
+  ratio?: number
+  success_rate_bp?: number
+  ttft_ms?: number
+  cache_hit_rate_bps?: number
+  cache_hit_state?: string
+  sample_count?: number
+}
+
+function formatRatio(ch: PoolMetricSource): string {
+  return ch.ratio && ch.ratio > 0 ? ch.ratio.toFixed(4) : '—'
+}
+
+function formatCache(ch: PoolMetricSource): string {
+  if (ch.cache_hit_state === 'no_calls' || ch.cache_hit_state === 'no_data') return '—'
+  if (!ch.cache_hit_state && ch.cache_hit_rate_bps == null) return '—'
+  return `${((ch.cache_hit_rate_bps || 0) / 100).toFixed(1)}%`
+}
+
+function formatTTFT(ch: PoolMetricSource): string {
+  return ch.ttft_ms && ch.ttft_ms > 0 ? `${ch.ttft_ms}ms` : '—'
+}
+
+function formatSuccess(ch: PoolMetricSource): string {
+  if (!ch.sample_count) return '—'
+  return `${((ch.success_rate_bp || 0) / 100).toFixed(2)}%`
 }
 
 async function loadAccounts() {

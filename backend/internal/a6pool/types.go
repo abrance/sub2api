@@ -156,6 +156,14 @@ type PoolChannel struct {
 	RouteEffective bool   `json:"route_effective"`
 	UserPriority   *int   `json:"user_priority"`
 	RemovedAt      int64  `json:"removed_at"`
+
+	// 以下指标由广场搜索结果补齐（仅展示，不参与池配置）。
+	Ratio           float64 `json:"ratio,omitempty"`
+	SuccessRateBp   int     `json:"success_rate_bp,omitempty"`
+	TTFTMs          int     `json:"ttft_ms,omitempty"`
+	CacheHitRateBps int     `json:"cache_hit_rate_bps,omitempty"`
+	CacheHitState   string  `json:"cache_hit_state,omitempty"`
+	SampleCount     int     `json:"sample_count,omitempty"`
 }
 
 // PoolAutoChannel 是平台自动池当前选中的渠道。
@@ -168,6 +176,12 @@ type PoolAutoChannel struct {
 	RatioStatus     string `json:"ratio_status"`
 	CacheHitRateBps int    `json:"cache_hit_rate_bps"`
 	RemainQuota     int64  `json:"remain_quota"`
+
+	Ratio         float64 `json:"ratio,omitempty"`
+	SuccessRateBp int     `json:"success_rate_bp,omitempty"`
+	TTFTMs        int     `json:"ttft_ms,omitempty"`
+	CacheHitState string  `json:"cache_hit_state,omitempty"`
+	SampleCount   int     `json:"sample_count,omitempty"`
 }
 
 // Caps 是池的价格上限（micros，0 表示不限）。
